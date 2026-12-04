@@ -14,7 +14,10 @@ license-files = ["LICENSE", "NOTICE"]
 mcp = ["mcp>=2.0,<3"]
 dev = ["pytest>=8"]
 adapters = ["verifiers>=0.3", "datasets", "inspect-ai>=0.3"]
-service = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27"]
+# opentelemetry-api 1.46.0 made get_logger() args keyword-only; fastapi 0.165.1 still
+# passes them positionally, so every request raised TypeError (issue #188). Lift the
+# cap once a fastapi release calls get_logger() with keywords.
+service = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27", "opentelemetry-api<1.46"]
 
 [project.scripts]
 hla-bench = "sci_envs.harness.run:main"
