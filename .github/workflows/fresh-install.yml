@@ -1,0 +1,93 @@
+# Weekly build from a clean venv with nothing pinned beyond pyproject.toml, so a new fastapi or
+# opentelemetry release that breaks a fresh install (see #188) is caught before a deploy needs it.
+# Same steps as ci.yml. Deploys nothing and touches no secret. On failure it opens, or comments on,
+# ONE tracking issue (label fresh-install); it closes that issue when a run passes again.
+name: fresh-install
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  issues: write
+jobs:
+  fresh-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }    # no pip cache: the point is to resolve the newest releases
+      - uses: actions/setup-node@v7
+        with: { node-version: "22" }
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/sci_envs/imgt
+          key: imgt-v3.66.0-alpha
+      - name: Install into a clean venv (no constraints, no lockfile)
+        id: install
+        run: |
+          python -m venv "$RUNNER_TEMP/fresh"
+          "$RUNNER_TEMP/fresh/bin/pip" install -e ".[dev,service,mcp]"
+          "$RUNNER_TEMP/fresh/bin/pip" freeze | grep -iE '^(fastapi|starlette|uvicorn|httpx|opentelemetry|pydantic)' | tee "$RUNNER_TEMP/versions.txt"
+      - name: pytest
+        id: pytest
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/fresh/bin/pytest" -q 2>&1 | tee "$RUNNER_TEMP/pytest.txt"
+      - name: Export edge tables from the pinned release
+        id: export
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: $RUNNER_TEMP/fresh/bin/python -m sci_envs.service.edge_export
+      - name: Worker tests
+        id: node
+        if: steps.export.outcome == 'success'
+        continue-on-error: true
+        run: cd edge && node --test
+      - name: Open or update the tracking issue on failure, close it on recovery
+        if: always()
+        run: |
+          ok=true
+          for o in "${{ steps.install.outcome }}" "${{ steps.pytest.outcome }}" "${{ steps.export.outcome }}" "${{ steps.node.outcome }}"; do
+            [ "$o" = "success" ] || ok=false
+          done
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          gh label create fresh-install --repo "$GITHUB_REPOSITORY" --color fbca04 \
+            --description "Auto-filed by the fresh-install workflow" --force
+          num=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --label fresh-install \
+            --json number --jq '.[0].number // empty')
+          if [ "$ok" = true ]; then
+            if [ -n "$num" ]; then
+              gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body "A fresh install passes again at $ts. Closing. Run: $run_url"
+              gh issue close "$num" --repo "$GITHUB_REPOSITORY"
+            fi
+            exit 0
+          fi
+          {
+            echo "Fresh-install run at $ts failed. install=${{ steps.install.outcome }} pytest=${{ steps.pytest.outcome }} edge-export=${{ steps.export.outcome }} node-test=${{ steps.node.outcome }}"
+            echo
+            echo "Run: $run_url"
+            echo
+            echo "Resolved versions:"
+            echo '```'
+            cat "$RUNNER_TEMP/versions.txt" 2>/dev/null || echo "(install did not finish)"
+            echo '```'
+            echo
+            echo "Last lines of pytest:"
+            echo '```'
+            tail -n 15 "$RUNNER_TEMP/pytest.txt" 2>/dev/null || echo "(pytest did not run)"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label fresh-install \
+              --title "Fresh install of the service extra fails (weekly check)" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          exit 1
