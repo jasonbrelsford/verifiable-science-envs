@@ -10,6 +10,7 @@ by `triage()` into a known semantic family, and anything that does not fit is
 printed as UNTRIAGED so a re-run on a new py-ard or reference release cannot
 silently absorb a real bug. The classifier is pure (no py-ard, no reference)
 so tests/test_concordance_triage.py can exercise it without the database."""
+import os
 import random, re, sys, time
 
 REF_TAG, PYARD_VER = "v3.66.0-alpha", "3660"
@@ -103,8 +104,8 @@ def notable_lines(class_rows):
     lines += [f"- fabricated `{n}` reduces to `{p}` with no error" for n, p in laundered]
     lines += [f"- deleted `{n}` reduces to `{p}`; the database's successor is `{o}`"
               for n, o, p in stale]
-    lines += ["", "**Verification and reduction are different jobs.** Use py-ard for "
-              "reduction (we do); use a verifier for anything an AI wrote."]
+    lines += ["", "**Verification and reduction are different jobs.** Reduce with py-ard or with "
+              "`/v1/reduce` (section 4); use a verifier for anything an AI wrote."]
     return lines
 
 
@@ -199,7 +200,14 @@ def main():
         if lines[-1] != "":
             lines.append("")
         lines += notable
-    open("docs/pyard-concordance.md", "w").write("\n".join(lines) + "\n")
+    # Section 4 (ARD reduction, /v1/reduce) is written by hand from its own check; keep it.
+    out = "docs/pyard-concordance.md"
+    kept = ""
+    if os.path.exists(out):
+        prev = open(out).read()
+        if "\n## 4. " in prev:
+            kept = "\n" + prev[prev.index("\n## 4. ") + 1:]
+    open(out, "w").write("\n".join(lines) + "\n" + kept)
     untriaged = sum(1 for a, o, p in diffs if triage(a, o, p) == UNTRIAGED)
     print(f"concordance: {same}/{same+diff} = {pct:.2f}% identical; {len(class_rows)} class rows; "
           f"{untriaged} untriaged divergence(s)")

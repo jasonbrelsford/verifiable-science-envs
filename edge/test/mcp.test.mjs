@@ -202,7 +202,7 @@ test("tools/list: exact tool names", async () => {
   const names = json.result.tools.map((t) => t.name).sort();
   assert.deepEqual(names, [
     "about", "allele_history", "allele_info", "beta_signup", "check_typing", "crosscheck_results", "donor_compat", "match_score",
-    "normalize_allele", "pgx_lookup", "pgx_pair", "release_diff", "research_access", "translate_names",
+    "normalize_allele", "pgx_lookup", "pgx_pair", "reduce_typing", "release_diff", "research_access", "translate_names",
     "validate_gl_string", "verify_text",
   ]);
   for (const t of json.result.tools) {
@@ -505,7 +505,7 @@ const BRANCH_CALLS = [
 ];
 
 test("tools/list: every tool has an object outputSchema using only validator-supported keywords", async () => {
-  assert.equal(Object.keys(outputSchemas).length, 16);
+  assert.equal(Object.keys(outputSchemas).length, 17);
   for (const [name, schema] of Object.entries(outputSchemas)) {
     assert.ok(schema, `${name} has no outputSchema`);
     assert.equal(schema.type, "object", `${name}: outputSchema root must be type object`);

@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { createEngine } from "../src/engine.js";
 import { doGlString, doCrosscheck } from "../src/handlers.js";
+import { createReducer } from "../src/reduce.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pub = path.join(here, "..", "public");
@@ -193,5 +194,26 @@ test(`crosscheck: ${fx.crosscheck.length} batches`, async () => {
       assert.equal(r.status, c.status, `status mismatch for ${JSON.stringify(c.input)}`);
       assert.equal(r.detail, c.expected.detail, `detail mismatch for ${JSON.stringify(c.input)}`);
     }
+  }
+});
+
+// ARD reduction: reduce.js over public/reduce/ against reduce.py (sci_envs/families/nomenclature).
+const reducer = createReducer({
+  engine,
+  loci: manifest.loci,
+  load: async (p) => {
+    try {
+      return JSON.parse(await readFile(path.join(pub, p), "utf8"));
+    } catch (e) {
+      if (e.code === "ENOENT") return null;
+      throw e;
+    }
+  },
+});
+
+test(`reduce: ${fx.reduce.length} typings`, async () => {
+  for (const c of fx.reduce) {
+    const got = await reducer.reduceTyping(c.input, c.level);
+    assert.deepEqual(got, c.expected, `reduce mismatch for ${JSON.stringify(c.input)} at ${c.level}`);
   }
 });

@@ -63,4 +63,19 @@ py-ard maps ARD-identical alleles onto a group exemplar (`C*08:329` → `C*08:02
 - fabricated `DQB1*05:03:26:99` reduces to `DQB1*05:03` with no error
 - deleted `A*02:01:08` reduces to `A*02:01`; the database's successor is `A*02:1040`
 
-**Verification and reduction are different jobs.** Use py-ard for reduction (we do); use a verifier for anything an AI wrote.
+**Verification and reduction are different jobs.** Reduce with py-ard or with `/v1/reduce` (section 4); use a verifier for anything an AI wrote.
+
+## 4. ARD reduction (`/v1/reduce`)
+
+*Checked 2026-12-10 · IPD-IMGT/HLA v3.66.0-alpha · py-ard 2.4.6 (db 3660, default settings) · `sci_envs/families/nomenclature/reduce.py`*
+
+HLA-Verify now does reduction itself, as a hosted request, with its own implementation built from the release's `hla_nom_g.txt`, `hla_nom_p.txt`, `rel_dna_ser.txt` and `rel_ser_ser.txt`. Compared with py-ard at all eight levels (G, P, lg, lgx, W, exon, U2, S), with '/' lists compared as sets:
+
+| inputs | names | agreement |
+|---|---|---|
+| every allele, two- and three-field name, G group, P group and short null | 52,806 × 8 levels | identical except 129 group names (below) |
+| every XX code, every serological name, sample GL Strings with each delimiter | 2,907 | 100% |
+
+The 129 differences are all G or P group names reduced to their own level. A group name is its own reduction here (`A*11:403:01G` at G is `A*11:403:01G`); py-ard 2.4.6 refuses 11 such names and reduces 118 others to a non-group name. Every other answer is the same.
+
+The Worker's answers equal the Python oracle on all 53,510 names at every level, and a golden test (`edge/test/golden.test.mjs`) keeps them equal.

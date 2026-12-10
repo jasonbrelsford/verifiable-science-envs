@@ -220,11 +220,35 @@ def export(tag: str, out: Path) -> dict:
     # (/v1/translate, /v1/releases/diff, /v1/allele/{name}/history; edge/src/history.js).
     from sci_envs.service.history_export import export as export_history
     manifest["history"] = export_history(r, out)
+    # ARD reduction (G, P, lgx, W, exon, U2, S) of every reducible name, for /v1/reduce
+    # (edge/src/reduce.js). Its own files beside the release tables, read only by that route.
+    manifest["reduce"] = export_reduce(r, out)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     if os.environ.get("HLA_VERIFY_SKIP_PGX") != "1":
         from sci_envs.service.pgx_export import export as export_pgx
         export_pgx(out)
     return manifest
+
+
+def export_reduce(r: ImgtReference, out: Path) -> dict:
+    """reduce/<locus>/<first two digits>.json for molecular names and
+    reduce/serology/<locus letters>.json (A, B, Cw, DR, DQ, DP) for serologic antigens:
+    {name: export_row()} (sci_envs/families/nomenclature/reduce.py)."""
+    from sci_envs.families.nomenclature.reduce import GP_LOCI, Reducer, export_keys, export_row
+    red = Reducer(r)
+    files: dict[str, dict] = {}
+    for k in export_keys(red):
+        sh = shard_of(k)
+        if sh is None:
+            sh = "serology/" + re.match(r"[A-Za-z]+", k).group(0)
+        files.setdefault(sh, {})[k] = export_row(red, k)
+    base = out / "reduce"
+    for sh, rows in files.items():
+        p = base / (sh + ".json")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(rows, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    return {"rows": sum(len(v) for v in files.values()), "files": len(files),
+            "loci": sorted(red.loci & set(GP_LOCI))}
 
 
 def main():

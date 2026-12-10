@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sci_envs.reference.imgt import ImgtReference, split_allele  # noqa: E402
 from sci_envs.families.matching.rules import FRAMEWORKS, score  # noqa: E402
 from sci_envs.service.app import app  # noqa: E402
+from sci_envs.families.nomenclature.reduce import LEVELS, export_keys, reduce_typing, reducer_for  # noqa: E402
 
 rng = random.Random(20260910)
 client = TestClient(app)
@@ -450,10 +451,29 @@ def gen_crosscheck_cases(p: list[str]) -> list[dict]:
     return out
 
 
+# ARD reduction (/v1/reduce): sampled names at a random level, plus every reported
+# shape the request accepts at every level. Its own rng, so no other fixture moves.
+REDUCE_SHAPES = [
+    "HLA-A*02:01", "A*0201", "Cw*0702", "Cw*07:02", "A*02:01:01G", "A*02:01P", "A*02:01g", "B*57:XX", "A11", "Cw7",
+    "DR4", "DQ7", "A*02:AB", "HFE*002", "MICA*005", "A*02:01+A*03:01", "A*02:01/A*02:02",
+    "A*02:01~B*07:02+A*01:01~B*08:01", "A*02:01^B*07:02", "A*02:01|A*03:01", "A*01:01:01:01N", "A*02:01:01:01Q",
+    "A*99:99", "A*24:02:01:02L", "C*07:02", "E*01:06:06", "C*07:18:09", "A*11:403:01G", "DRB1*04:01+DRB1*15:01",
+    "DPB1*04:01:01:01", "A*02:01:01:01:01", "a*02:01", "A*02:01/A*99:99", "B*08:01:01:01~A*01:01:01:01",
+]
+
+
+def gen_reduce_cases() -> list[dict]:
+    rr = random.Random(20261210)
+    red = reducer_for(r)
+    cases = [(k, rr.choice(LEVELS + (None,))) for k in rr.sample(export_keys(red), 400)]
+    cases += [(t, lv) for t in REDUCE_SHAPES for lv in LEVELS + (None,)]
+    return [{"input": t, "level": lv, "expected": reduce_typing(r, red, t, lv)} for t, lv in cases]
+
+
 def main():
     p = pool()
     fx = {"release": r.release, "verify": [], "normalize": [], "allele": [], "match": [],
-          "typing_check": [], "compat": [], "glstring": [], "crosscheck": []}
+          "typing_check": [], "compat": [], "glstring": [], "crosscheck": [], "reduce": []}
     for text in verify_texts(p):
         resp = client.post("/v1/verify", json={"text": text})
         fx["verify"].append({"input": text, "status": resp.status_code, "expected": resp.json()})
@@ -489,6 +509,7 @@ def main():
         resp = client.post("/v1/glstring", json={"gl": gl})
         fx["glstring"].append({"input": gl, "status": resp.status_code, "expected": resp.json()})
     fx["crosscheck"] = gen_crosscheck_cases(p)
+    fx["reduce"] = gen_reduce_cases()
     out = Path(__file__).with_name("fixtures.json")
     out.write_text(json.dumps(fx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print({k: len(v) for k, v in fx.items() if isinstance(v, list)}, "->", out, round(out.stat().st_size / 1e6, 2), "MB")
