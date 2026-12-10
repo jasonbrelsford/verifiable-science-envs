@@ -70,6 +70,13 @@ def test_crosscheck_verdicts():
     assert d["counts"] == {"pass": 4, "fail": 3, "unresolvable": 1} and d["all_pass"] is False
 
 
+def test_crosscheck_g_group_none_accepts_the_allele_itself():
+    items = [{"kind": "g_group", "input": "DQA1*02:01:12", "claim": c} for c in ("DQA1*02:01:12", "NONE", "DQA1*02:01:01G")]
+    d = client.post("/v1/crosscheck", json={"items": items}).json()
+    assert [i["expected"] for i in d["items"]] == ["NONE"] * 3
+    assert [i["verdict"] for i in d["items"]] == ["pass", "pass", "fail"]
+
+
 def test_crosscheck_rejects_bad_items():
     assert client.post("/v1/crosscheck", json={"items": "x"}).status_code == 422
     r = client.post("/v1/crosscheck", json={"items": [{"kind": "serology", "input": "A*02:01", "claim": "A2"}]})

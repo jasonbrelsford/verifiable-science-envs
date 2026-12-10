@@ -7,7 +7,8 @@ program, a spreadsheet) produced, one item per result, and gets a verdict for ea
 
 Kinds:
   two_field       claim is the current two-field name of `input` (normalize allele_2field)
-  g_group         claim is the G group of `input` (normalize g_group)
+  g_group         claim is the G group of `input` (normalize g_group); for an allele in no
+                  G group, NONE or the allele's own current name (as reduction tools write it)
   hats            claim is one of the HATS antigen names of `input` (e.g. DQA05, DQ2, DR17)
   dq_heterodimer  `input` is a GL String naming a DQA1~DQB1 haplotype (or a genotype of
                   two); claim is one of its DQ heterodimer antigens (DQA05~DQ2) or common
@@ -71,6 +72,10 @@ def crosscheck(ref: ImgtReference, items: list[dict], attribution: str) -> dict:
         exp = _expected(ref, kind, inp)
         if exp is None:
             verdict = "unresolvable"
+        elif kind == "g_group" and exp == "NONE":
+            # an allele in no G group: NONE, or the allele itself as reduction tools write it
+            name, _ = resolve_name(ref, inp)
+            verdict = "pass" if strip_prefix(claim) in ("NONE", name) else "fail"
         elif kind in ("two_field", "g_group"):
             verdict = "pass" if strip_prefix(claim) == exp else "fail"
         else:

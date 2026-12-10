@@ -440,6 +440,8 @@ def gen_crosscheck_cases(p: list[str]) -> list[dict]:
         [{"kind": "two_field", "input": "", "claim": "A*02:01"}], [{"kind": "two_field", "input": "A*02:01", "claim": " "}],
         [{"kind": "hats", "input": "A*02:01", "claim": "x" * 65}], [{"kind": "hats", "input": "A" * 257, "claim": "A2"}],
         [{"kind": "two_field", "input": " A*02:01:01:01 ", "claim": " A*02:01 "}],
+        [{"kind": "g_group", "input": x, "claim": c} for x in ("DQA1*02:01:12", "HLA-DRB1*07:15", "DQB1*03:489")
+         for c in (x.replace("HLA-", ""), "NONE", "HLA-" + x.replace("HLA-", ""), "DQB1*03:01:01G")],
     ]
     out = []
     for b in batches:

@@ -653,7 +653,8 @@ function toolDefs() {
         "Check another tool's HLA results against IPD-IMGT/HLA. Send what your reduction " +
         "library, LIMS or matching program produced, one item per result, and get pass, fail " +
         "or unresolvable for each with the expected value. Kinds: two_field (the current " +
-        "two-field name of an allele), g_group (its G group), hats (one of its HATS antigen " +
+        "two-field name of an allele), g_group (its G group; an allele in no G group passes as " +
+        "NONE or as its own name), hats (one of its HATS antigen " +
         "names, e.g. DQA05, DQ2, DR17), dq_heterodimer (input a DQA1~DQB1 haplotype or a " +
         "genotype of two as a GL String; claim a DQ heterodimer antigen such as DQA05~DQ2 or a " +
         "common name such as DQ2.5). Up to the same batch size as normalize. Allele names " +

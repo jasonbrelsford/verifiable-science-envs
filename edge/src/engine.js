@@ -942,7 +942,11 @@ export function createEngine({ loadShard, manifest }) {
       const exp = await crosscheckExpected(kind, inp);
       let verdict;
       if (exp === null) verdict = "unresolvable";
-      else if (kind === "two_field" || kind === "g_group") verdict = stripPrefix(claim) === exp ? "pass" : "fail";
+      else if (kind === "g_group" && exp === "NONE") {
+        // an allele in no G group: NONE, or the allele itself as reduction tools write it
+        const [name] = await resolveName(inp);
+        verdict = ["NONE", name].includes(stripPrefix(claim)) ? "pass" : "fail";
+      } else if (kind === "two_field" || kind === "g_group") verdict = stripPrefix(claim) === exp ? "pass" : "fail";
       else verdict = exp.includes(stripPrefix(claim)) ? "pass" : "fail";
       counts[verdict] += 1;
       rows.push({ kind, input: inp, claim, verdict, expected: exp });
