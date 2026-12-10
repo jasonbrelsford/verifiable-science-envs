@@ -189,6 +189,21 @@ test("match: MICA*008 (a one-field assigned allele) is not low resolution", asyn
   assert.deepEqual(hits(u), {});
 });
 
+test("match: serologic antigens and slash lists are read, not counted as unmet", async () => {
+  const rec = { A: ["A2", "A24"], B: ["B44", "B*07:02/B*07:02:01"], DRB1: ["DR15", "DRB1*04:01/04:07"] };
+  const don = { A: ["A*02:01", "A*24:02"], B: ["B*44:02", "B*07:02"], DRB1: ["DRB1*15:01", "DRB1*04:01"] };
+  const body = await eng.match("6/6", rec, don);
+  assert.equal(body.verdicts.A, "match");
+  assert.equal(body.verdicts.B, "match");
+  assert.equal(body.verdicts.DRB1, "potential", "DRB1 is allele level at 6/6: DR15 and a mixed list are too coarse");
+  assert.ok(body.flags.includes("serology_input") && body.flags.includes("allele_list"));
+  const u = await summarizeUnmet(eng, manifest, "match", { framework: "6/6", recipient: rec, donor: don }, body);
+  assert.deepEqual(hits(u), { low_resolution: 2 });
+  // a broad antigen with splits (A9: A23 or A24) cannot be compared
+  const broad = await eng.match("6/6", { ...rec, A: ["A9", "A2"] }, don);
+  assert.equal(broad.verdicts.A, "potential");
+});
+
 test("verify: fabricated tokens split by locus; MAC codes counted; a clean report contributes zeros", async () => {
   const text = "Typed A*02:01, B*44:02, A*99:99, KIR2DL1*001, A*02:AB, DRB1*04:01:01G, DRB1*04:01:99G and HLA-X*01:01.";
   const body = await eng.verify(text);

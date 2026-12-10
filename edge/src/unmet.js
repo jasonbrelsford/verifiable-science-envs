@@ -66,15 +66,15 @@ export const UNMET_CLASSES = [
     would_take: "reading the locus from the typing key; typing inputs already accept formatting variants with a format_variant flag" },
   { id: "allele_list", kind: "feature", feasibility: 1.0,
     title: "Ambiguity strings in a typing slot",
-    seen: "A*02:01/A*02:05 or A*02:01/05 sent as one allele",
-    would_take: "accepting slash-lists in typing inputs, as GL strings already do" },
+    seen: "A*02:01/A*02:05 or A*02:01/05 sent as one allele to /v1/typing/check, /v1/compat or /v1/normalize (/v1/match reads them)",
+    would_take: "accepting slash-lists in the other typing inputs, as /v1/match and GL strings already do" },
   { id: "serology", kind: "feature", feasibility: 0.9,
     title: "Serologic antigens as input",
-    seen: "A2, B44, DR4, Cw6, Bw4 or bare 2-digit antigens in an allele slot",
-    would_take: "serology-level input via rel_dna_ser / rel_ser_ser (already shipped for output)" },
+    seen: "A2, B44, DR4, Cw6, Bw4 or bare 2-digit antigens sent to /v1/typing/check, /v1/compat or /v1/normalize (/v1/match reads them)",
+    would_take: "serology-level input in the other typing inputs, as /v1/match already reads it" },
   { id: "low_resolution", kind: "feature", feasibility: 0.5,
     title: "Low-resolution typing at an allele-level locus",
-    seen: "A*02 or A*02:XX where the framework needs 2-field resolution (verdict: potential)",
+    seen: "A*02, A*02:XX, a serologic antigen or a mixed slash list where the framework needs 2-field resolution (verdict: potential)",
     would_take: "a documented low-resolution matching rule, or imputation (frequency data)" },
   { id: "extra_loci", kind: "feature", feasibility: 0.8,
     title: "Loci sent but not scored by the framework",
@@ -306,6 +306,13 @@ async function fromMatch(eng, manifest, acc, input) {
       const level = scored.get(canon);
       if (!level) continue;                                // not scored: counted above, nothing to resolve
       for (const s of side[key]) {
+        // a slash list or a serologic antigen is read by /v1/match (rules.slot_token);
+        // one too coarse to compare at this level left the locus `potential`
+        const [tok, fl] = await eng.slotToken(canon, s, level);
+        if (fl.length) {
+          if (tok === null || tok === "?") acc.add("low_resolution");
+          continue;
+        }
         const n = await eng.normalizeLenient(s);
         if (n.flags.includes("mac_code")) { acc.add("mac_code"); continue; }
         if (n.allele_2field === "UNRESOLVABLE") { await classifyUnresolved(eng, manifest, acc, s, { locusKey: key, flags: n.flags }); continue; }

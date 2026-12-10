@@ -18,6 +18,17 @@ R1. Names are normalized with the family-A normalizer first: deleted names are
     allele level); an NMDP MAC code (A*02:AB) is not expanded and is unresolvable.
     A formatting variant that resolves once cleaned (a*02:01, A*02 :01, A0201) is read as
     the cleaned name and raises `format_variant` (normalize.resolve_lenient).
+    A slash list in one slot (A*02:01/A*02:05, or A*02:01/02:05 with the locus written
+    once) raises `allele_list` and is usable only when every name in it gives the same
+    token at the locus's level (the same 2-field name, or the same antigen); otherwise
+    the locus is `potential`.
+    A serologic antigen (A2, B44, Cw6, DR4, DQ2, or a bare 1-2 digit number under its
+    locus key) raises `serology_input`. At an antigen-level locus it is the antigen
+    itself when this release maps some allele at that locus to it (rel_dna_ser.txt via
+    R3) and it is not a broad antigen with splits (A9, B12, DR2: the allele-derived
+    antigens are the splits, so a broad cannot be compared and is UNCERTAIN); an
+    antigen of another locus, or one no allele maps to, is UNCERTAIN. At an
+    allele-level locus a serologic typing is too coarse (R6).
 R2. Allele-level match at a locus = equality of those 2-field names, counted
     per chromosome: matched = size of the multiset intersection of the two
     pairs; bidirectional mismatches at the locus = 2 - matched.
@@ -58,10 +69,12 @@ R6. If any typing at a scored locus cannot be resolved to 2-field resolution
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Optional
 
-from sci_envs.reference.imgt import ImgtReference, split_allele
+from sci_envs.reference.imgt import ImgtReference, split_allele, SEROLOGY_LOCUS
 from sci_envs.families.nomenclature.normalize import normalize_lenient, resolve_lenient, _members
 
 FRAMEWORKS: dict[str, list[tuple[str, str]]] = {
@@ -139,16 +152,103 @@ def antigen_of(ref: ImgtReference, reported: str) -> str:
     return NULL if a == "0" else a
 
 
-def _pair_tokens(ref: ImgtReference, pair: list[str], level: str) -> Optional[list[str]]:
+# Serologic antigens as match input (R1). The loci typed serologically, and the prefix
+# each antigen name is written with.
+SEROLOGY_INPUT_LOCI = ("A", "B", "C", "DRB1", "DQB1")
+_SER_PREFIX = {"A": "A", "B": "B", "C": "C", "CW": "C", "DR": "DRB1", "DQ": "DQB1"}
+_SER_RE = re.compile(r"^(?:HLA-)?(A|B|CW|C|DR|DQ)([0-9]{1,2})$", re.IGNORECASE)
+_SER_BARE_RE = re.compile(r"^[0-9]{1,2}$")
+_LIST_FIELDS_RE = re.compile(r"^[0-9]{2,}(?::[0-9]{2,}){0,3}[A-Za-z]?$")
+
+
+@lru_cache(maxsize=4)
+def serology_inputs(ref: ImgtReference) -> dict[str, dict[str, list[str]]]:
+    """locus -> {"antigens": antigens some unsuffixed allele maps to (R3's columns, collapsed
+    with classic_antigen), "broad": broad antigens with splits in rel_ser_ser.txt}. Exported
+    to the Worker's manifest (edge_export) so both read the same sets."""
+    out = {}
+    for locus in SEROLOGY_INPUT_LOCI:
+        antigens = set()
+        for m in ref.alleles(locus):
+            if split_allele(m)[2]:
+                continue
+            s = ref.serology(m)
+            if s is None:
+                continue
+            for v in s.best:
+                c = ref.classic_antigen(locus, v)
+                if c and c not in ("0", "?"):
+                    antigens.add(c)
+        broad = {b for (lab, b, splits, _a) in ref.serology_relations
+                 if lab == SEROLOGY_LOCUS[locus] and b and splits}
+        out[locus] = {"antigens": sorted(antigens, key=lambda x: (len(x), x)),
+                      "broad": sorted(broad, key=lambda x: (len(x), x))}
+    return out
+
+
+def serology_antigen(ref: ImgtReference, locus: str, reported: str) -> Optional[str]:
+    """The antigen a serologic typing stands for at `locus` (R1), UNCERTAIN when it cannot
+    be compared, None when `reported` is not a serologic antigen name."""
+    t = reported.strip()
+    m = _SER_RE.match(t)
+    if m:
+        if _SER_PREFIX[m.group(1).upper()] != locus:
+            return UNCERTAIN
+        a = str(int(m.group(2)))
+    elif _SER_BARE_RE.match(t) and locus in SEROLOGY_INPUT_LOCI:
+        a = str(int(t))
+    else:
+        return None
+    sets = serology_inputs(ref).get(locus)
+    if sets is None or a in sets["broad"] or a not in sets["antigens"]:
+        return UNCERTAIN
+    return a
+
+
+def list_pieces(reported: str) -> Optional[list[str]]:
+    """The names in a slash list (A*02:01/A*02:05, A*02:01/02:05), None if not one."""
+    if "/" not in reported:
+        return None
+    pieces = [p.strip() for p in reported.strip().split("/")]
+    if len(pieces) < 2 or "*" not in pieces[0] or any(not p for p in pieces):
+        return None
+    locus = pieces[0].split("*", 1)[0]
+    return [pieces[0]] + [p if "*" in p else (f"{locus}*{p}" if _LIST_FIELDS_RE.match(p) else p)
+                          for p in pieces[1:]]
+
+
+def slot_token(ref: ImgtReference, locus: str, reported: str, level: str):
+    """-> (token, flags) for one reported typing at one locus: the 2-field name (None when
+    unresolvable) at allele level, the antigen (NULL / UNCERTAIN sentinels) at antigen level."""
+    pieces = list_pieces(reported)
+    if pieces is not None:
+        toks = [slot_token(ref, locus, p, level)[0] for p in pieces]
+        bad = None if level == "allele" else UNCERTAIN
+        if any(t is None or t == UNCERTAIN for t in toks) or len(set(toks)) != 1:
+            return bad, {"allele_list"}
+        return toks[0], {"allele_list"}
+    if level == "allele":
+        t = two_field(ref, reported)
+        if t is None and serology_antigen(ref, locus, reported) is not None:
+            return None, {"serology_input"}
+        return t, set()
+    t = antigen_of(ref, reported)
+    if t == UNCERTAIN:
+        a = serology_antigen(ref, locus, reported)
+        if a is not None:
+            return a, {"serology_input"}
+    return t, set()
+
+
+def _pair_tokens(ref: ImgtReference, pair: list[str], level: str, locus: str = "") -> Optional[list[str]]:
     """The two comparable tokens for one locus of one person, or None if unresolvable."""
     out = []
     for reported in pair:
+        t, _ = slot_token(ref, locus, reported, level)
         if level == "allele":
-            t = two_field(ref, reported)
             if t is None:
                 return None
         else:
-            t = antigen_of(ref, reported)
             if t == UNCERTAIN:
                 return None
             # a null expresses nothing: drop it from the antigen multiset (R3)
@@ -167,8 +267,9 @@ def locus_verdict(ref: ImgtReference, locus: str, level: str,
             flags.append("null_allele")
         if "format_variant" in fl:
             flags.append("format_variant")
-    r = _pair_tokens(ref, recipient, level)
-    d = _pair_tokens(ref, donor, level)
+        flags.extend(slot_token(ref, locus, reported, level)[1])
+    r = _pair_tokens(ref, recipient, level, locus)
+    d = _pair_tokens(ref, donor, level, locus)
     if r is None or d is None:
         return LocusVerdict(locus, level, "potential", 0, flags=sorted(set(flags + ["resolution_insufficient"])))
     # multiset intersection (R2); antigen level may have <2 tokens after null-dropping

@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from sci_envs.reference.imgt import ImgtReference, split_allele  # noqa: E402
-from sci_envs.families.matching.rules import FRAMEWORKS, score  # noqa: E402
+from sci_envs.families.matching.rules import FRAMEWORKS, antigen_of, score  # noqa: E402
 from sci_envs.service.app import app  # noqa: E402
 from sci_envs.families.nomenclature.reduce import LEVELS, export_keys, reduce_typing, reducer_for  # noqa: E402
 
@@ -517,6 +517,60 @@ def gen_format_cases() -> dict:
     return out
 
 
+SEROLOGY_PREFIX = {"A": "A", "B": "B", "C": "Cw", "DRB1": "DR", "DQB1": "DQ"}
+SEROLOGY_FIXED = [
+    ("6/6", {"A": ["A2", "A24"], "B": ["B44", "B7"], "DRB1": ["DR15", "DR4"]},
+            {"A": ["A*02:01", "A*24:02"], "B": ["B*44:02", "B*07:02"], "DRB1": ["DRB1*15:01", "DRB1*04:01"]}),
+    ("6/6", {"A": ["A9", "a2"], "B": ["HLA-B44", "Bw4"], "DRB1": ["DR2", "DR52"]},
+            {"A": ["A*24:02", "A*02:01"], "B": ["B*44:02", "B*07:02"], "DRB1": ["DRB1*15:01", "DRB1*04:01"]}),
+    ("6/6", {"A": ["2", "24"], "B": ["44", "07"], "DRB1": ["DR4", "DR99"]},
+            {"A": ["A*02:01/A*02:05", "A*24:02/03"], "B": ["B*44:02/B*44:03", "B*07:02"], "DRB1": ["DRB1*04:01/04:07", "A2"]}),
+    ("8/8", {"A": ["A2", "A*02:01/A*02:01:01"], "B": ["B*44:02/44:02:01", "B*07:02/B*08:01"],
+             "C": ["Cw6", "C*07:02"], "DRB1": ["DRB1*15:01", "DRB1*04:01/A*02:01"]},
+            {"A": ["A*02:01", "A*02:01"], "B": ["B*44:02", "B*07:02"], "C": ["C*06:02", "C*07:02"],
+             "DRB1": ["DRB1*15:01", "DRB1*04:01"]}),
+    ("10/10", {"A": ["A1", "A3"], "B": ["B8", "B7"], "C": ["C7", "cw7"], "DRB1": ["DR17", "DR15"], "DQB1": ["DQ2", "DQ6"]},
+              {"A": ["A*01:01", "A*03:01"], "B": ["B*08:01", "B*07:02"], "C": ["C*07:01", "C*07:02"],
+               "DRB1": ["DRB1*03:01", "DRB1*15:01"], "DQB1": ["DQB1*02:01", "DQB1*06:02"]}),
+]
+
+
+def gen_serology_cases() -> dict:
+    srng = random.Random(20261212)
+    out = {"match": []}
+    def add(fw, rec, don):
+        s = score(r, fw, rec, don)
+        out["match"].append({"input": {"framework": fw, "recipient": rec, "donor": don}, "expected": {
+            "release": r.release, "framework": fw, "count": s["count"], "verdicts": s["verdicts"],
+            "hvg_mismatches": s["hvg_mismatches"], "gvh_mismatches": s["gvh_mismatches"], "flags": s["flags"]}})
+    for fw, rec, don in SEROLOGY_FIXED:
+        add(fw, rec, don)
+    def as_input(l: str, a: str) -> str:
+        """A 2-field allele as a lab might write it: itself, its antigen, or a slash list."""
+        k = srng.choice(["sero", "bare", "list_same", "list_diff", "plain"])
+        if k in ("sero", "bare"):
+            ag = antigen_of(r, a)
+            if ag.isdigit() and l in SEROLOGY_PREFIX:
+                return ag if k == "bare" else SEROLOGY_PREFIX[l] + ag
+            return a
+        if k == "list_same":
+            return f"{a}/{a.split('*', 1)[1]}:01" if srng.random() < 0.5 else f"{a}/{a}"
+        if k == "list_diff":
+            other = prefixes(srng.choice(by_locus[l]), 2)
+            return f"{a}/{other}" if srng.random() < 0.5 else f"{a}/{other.split('*', 1)[1]}"
+        return a
+    for _ in range(40):
+        fw = srng.choice(list(FRAMEWORKS))
+        rec, don = {}, {}
+        for l, _lvl in FRAMEWORKS[fw]:
+            al = [x for x in by_locus.get(l, []) if not x.endswith("N")]
+            pair = [prefixes(srng.choice(al), 2), prefixes(srng.choice(al), 2)]
+            rec[l] = [as_input(l, x) for x in pair]
+            don[l] = [as_input(l, x) if srng.random() < 0.7 else prefixes(srng.choice(al), 2) for x in pair]
+        add(fw, rec, don)
+    return out
+
+
 def main():
     p = pool()
     fx = {"release": r.release, "verify": [], "normalize": [], "allele": [], "match": [],
@@ -558,6 +612,8 @@ def main():
     fx["crosscheck"] = gen_crosscheck_cases(p)
     fx["reduce"] = gen_reduce_cases()
     for k, v in gen_format_cases().items():
+        fx[k].extend(v)
+    for k, v in gen_serology_cases().items():
         fx[k].extend(v)
     out = Path(__file__).with_name("fixtures.json")
     out.write_text(json.dumps(fx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

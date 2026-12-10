@@ -43,7 +43,7 @@ from pathlib import Path
 from sci_envs.reference.imgt import ImgtReference, ImgtError, GROUP_RE, RAW_BASE, ALL_FILES, split_allele, strip_prefix
 from sci_envs.reference.netfetch import fetch_bytes
 from sci_envs.families.nomenclature.normalize import normalize, resolve_name, _members
-from sci_envs.families.matching.rules import antigen_of
+from sci_envs.families.matching.rules import antigen_of, serology_inputs
 from sci_envs.service import lab
 from sci_envs.families.nomenclature.hats import hats_names
 
@@ -223,6 +223,9 @@ def export(tag: str, out: Path) -> dict:
     # ARD reduction (G, P, lgx, W, exon, U2, S) of every reducible name, for /v1/reduce
     # (edge/src/reduce.js). Its own files beside the release tables, read only by that route.
     manifest["reduce"] = export_reduce(r, out)
+    # Serologic antigens that /v1/match reads as typing input (rules.serology_inputs, R1),
+    # so the Worker and the oracle accept the same antigens and refuse the same broads.
+    manifest["serology_inputs"] = serology_inputs(r)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
     if os.environ.get("HLA_VERIFY_SKIP_PGX") != "1":
         from sci_envs.service.pgx_export import export as export_pgx
