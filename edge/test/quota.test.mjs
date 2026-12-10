@@ -167,7 +167,7 @@ test("the tier table is exactly what /pricing publishes, and pro is an alias for
 });
 
 test("billable routes and tools are exactly the metered ones", () => {
-  for (const p of ["/v1/verify", "/v1/normalize", "/v1/match", "/v1/typing/check", "/v1/compat", "/v1/glstring", "/v1/allele/A*01:01",
+  for (const p of ["/v1/verify", "/v1/normalize", "/v1/match", "/v1/typing/check", "/v1/compat", "/v1/glstring", "/v1/crosscheck", "/v1/allele/A*01:01",
     "/v1/pgx/screen", "/v1/pgx/pair"])
     assert.equal(isBillablePath(p), true, p);
   for (const p of ["/healthz", "/docs", "/openapi.json", "/pricing", "/checkout/success", "/v1/beta-signup",
@@ -178,7 +178,8 @@ test("billable routes and tools are exactly the metered ones", () => {
   assert.equal(BILLABLE_TOOLS.has("pgx_lookup"), true);
   assert.equal(BILLABLE_TOOLS.has("pgx_pair"), true);
   for (const t of ["translate_names", "release_diff", "allele_history"]) assert.equal(BILLABLE_TOOLS.has(t), true, t);
-  assert.equal(BILLABLE_TOOLS.size, 12);
+  assert.equal(BILLABLE_TOOLS.has("crosscheck_results"), true);
+  assert.equal(BILLABLE_TOOLS.size, 13);
 });
 
 // --------------------------------------------------------------- headers

@@ -13,7 +13,7 @@ import manifest from "../public/manifest.json" with { type: "json" };
 import { pinInfo } from "./pin.js";
 import { DOCS_HTML, openapi, PRICING_HTML, CHECKOUT_SUCCESS_HTML } from "./docs.js";
 import { parseKeys, TIER_LIMITS, limitsFor } from "./keys.js";
-import { doVerify, doNormalize, doAllele, doMatch, doTypingCheck, doCompat, doGlString,
+import { doVerify, doNormalize, doAllele, doMatch, doTypingCheck, doCompat, doGlString, doCrosscheck,
   doBetaSignup, doResearchAccess, doReport, doReportStatus, RESERVED_PREFIXES } from "./handlers.js";
 import { handleMcp } from "./mcp.js";
 import { handleDiscovery } from "./discovery.js";
@@ -212,7 +212,7 @@ async function readJson(req, extra = {}) {
 // never a path parameter, query string or body, so no allele name or text is recorded.
 // Heavy routes get a looser budget than a single lookup.
 export const SLOW_BUDGET_MS = { default: 1000, "/v1/normalize": 3000, "/v1/releases/diff": 3000,
-  "/v1/translate": 3000, "/v1/verify": 3000, "/v1/glstring": 3000, "/v1/pgx/screen": 3000, "/v1/pgx/pair": 3000 };
+  "/v1/translate": 3000, "/v1/verify": 3000, "/v1/glstring": 3000, "/v1/crosscheck": 3000, "/v1/pgx/screen": 3000, "/v1/pgx/pair": 3000 };
 export function routeLabel(path) {
   if (path.startsWith("/v1/allele/")) return path.endsWith("/history") ? "/v1/allele/{name}/history" : "/v1/allele/{name}";
   if (path.startsWith("/v1/report/")) return "/v1/report/{id}";
@@ -511,6 +511,11 @@ async function handle(req, env, ctx) {
         if (req.method !== "POST") return err(405, "POST {\"gl\": \"...\"}", hdrs);
         const [body, e] = await readJson(req, hdrs); if (e) return e;
         return finish("glstring", await doGlString(eng, manifest, body.gl), { gl: body.gl });
+      }
+      if (path === "/v1/crosscheck") {
+        if (req.method !== "POST") return err(405, "POST {\"items\": [{\"kind\": \"two_field\", \"input\": \"...\", \"claim\": \"...\"}]}", hdrs);
+        const [body, e] = await readJson(req, hdrs); if (e) return e;
+        return finish("crosscheck", await doCrosscheck(eng, manifest, body.items, { tier: who.tier, cap: q.maxTypings }), {});
       }
       // Pharmacogenomics (pgx.js): every name goes through the normalizer first,
       // then joins the vendored CPIC/PharmGKB table. Billed like /v1/normalize

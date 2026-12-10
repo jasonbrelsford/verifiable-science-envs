@@ -375,10 +375,83 @@ def gen_glstring_cases() -> list[dict]:
     return out
 
 
+# ------------------------------------------------- HATS / DQ heterodimers / crosscheck
+# Fixed lists and their own Random, so every fixture above stays as it was.
+HATS_NAMES = ["DQA1*05:01", "DQA1*05", "DQA1*01:02:01:01", "DQB1*02:01", "DQB1*03:01:01G", "DQB1*06:02:01",
+              "DQA1*0501", "DQA1*05:XX", "DQA1*05:01g", "DPA1*01:03", "DPB1*04:01", "DPB1*04:01:01G",
+              "DRB1*03:01", "DRB1*03:01:01G", "DRB1*04", "C*07:02", "Cw*07:02", "B*35:570", "A*02:01:01:01",
+              "DQA1*99:99", "DQA2*01:01", "DQB2*01:01"]
+
+DQ_GL = [
+    "DQA1*05:01~DQB1*02:01",
+    "HLA-DQA1*05:01~HLA-DQB1*02:01+HLA-DQA1*02:01~HLA-DQB1*02:02",
+    "DQA1*03:01~DQB1*03:02+DQA1*05:05~DQB1*03:01",
+    "DQA1*02:01~DQB1*02:02",
+    "DQA1*03:01/DQA1*03:03~DQB1*03:02",
+    "DQA1*05:01/DQA1*05:05~DQB1*02:01/DQB1*03:01",
+    "DRB1*03:01~DQA1*05:01~DQB1*02:01+DRB1*04:01~DQA1*03:01~DQB1*03:02",
+    "A*01:01~B*08:01~DRB1*03:01~DQA1*05:01~DQB1*02:01",
+    "DQA1*0501~DQB1*0201",
+    "DQA1*05:01:01G~DQB1*02:01:01G",
+    "DQA1*05~DQB1*02",
+    "DQA1*99:99~DQB1*02:01",
+    "DQA1*05:AB~DQB1*02:01",
+    "DQA1*05:01~DQB1*02:01|DQA1*01:02~DQB1*06:02",
+    "DQA1*05:01~DQB1*02:01+DQA1*01:02~DQB1*06:02+DQA1*02:01~DQB1*02:02",
+    "DQA1*05:01^DQB1*02:01",
+    "DQA1*05:01~DQA1*01:02~DQB1*02:01",
+    "DQA1*05:01/DQB1*02:01~DQB1*02:01",
+    "DQA1*05:01~DQB1*02:01^DRB1*03:01+DRB1*15:01",
+    "DQA1*05:01~DQB1*02:01+DQB1*06:02",
+    "DQA1*01:01~DQB1*05:01+DQA1*06:01~DQB1*03:01",
+    "DQA1*05:01~/DQB1*02:01",
+]
+
+
+def gen_crosscheck_cases(p: list[str]) -> list[dict]:
+    from sci_envs.families.nomenclature.normalize import normalize, resolve_name
+    from sci_envs.families.nomenclature.hats import hats_names
+    from sci_envs.service import lab
+    cr = random.Random(20261210)
+    batches = []
+    items = []
+    for name in cr.sample(p, 400) + HATS_NAMES:
+        n = normalize(r, name)
+        kind = cr.choice(["two_field", "g_group", "hats"])
+        if kind == "hats":
+            rn, _ = resolve_name(r, name)
+            hs = hats_names(r, rn) if rn else []
+            claim = cr.choice(hs) if hs and cr.random() < 0.7 else cr.choice(["DQ2", "DR3", "A2", "Cw7", "DQA05"])
+        else:
+            v = n["allele_2field" if kind == "two_field" else "g_group"]
+            claim = v if v != "UNRESOLVABLE" and cr.random() < 0.7 else cr.choice(["A*02:01", "B*07:02:01G", "A*01:01"])
+            if cr.random() < 0.1:
+                claim = "HLA-" + claim
+        items.append({"kind": kind, "input": name, "claim": claim})
+    for gl in DQ_GL:
+        dq = lab.gl_string(r, gl).get("dq_heterodimers", [])
+        names = sorted({x for e in dq for x in e["antigens"] + e["names"]})
+        for claim in (names[:2] or []) + [cr.choice(["DQ2.5", "DQ2.2", "DQ8.1", "DQA05~DQ2", "DQA03~DQ8", "DQ2"])]:
+            items.append({"kind": "dq_heterodimer", "input": gl, "claim": claim})
+    for i in range(0, len(items), 100):
+        batches.append(items[i:i + 100])
+    batches += [
+        [], "not a list", [1], [{"kind": "serology", "input": "A*02:01", "claim": "A2"}],
+        [{"kind": "two_field", "input": "", "claim": "A*02:01"}], [{"kind": "two_field", "input": "A*02:01", "claim": " "}],
+        [{"kind": "hats", "input": "A*02:01", "claim": "x" * 65}], [{"kind": "hats", "input": "A" * 257, "claim": "A2"}],
+        [{"kind": "two_field", "input": " A*02:01:01:01 ", "claim": " A*02:01 "}],
+    ]
+    out = []
+    for b in batches:
+        resp = client.post("/v1/crosscheck", json={"items": b})
+        out.append({"input": b, "status": resp.status_code, "expected": resp.json()})
+    return out
+
+
 def main():
     p = pool()
     fx = {"release": r.release, "verify": [], "normalize": [], "allele": [], "match": [],
-          "typing_check": [], "compat": [], "glstring": []}
+          "typing_check": [], "compat": [], "glstring": [], "crosscheck": []}
     for text in verify_texts(p):
         resp = client.post("/v1/verify", json={"text": text})
         fx["verify"].append({"input": text, "status": resp.status_code, "expected": resp.json()})
@@ -407,6 +480,13 @@ def main():
     fx["typing_check"] = gen_typing_checks()
     fx["compat"] = gen_compat_cases()
     fx["glstring"] = gen_glstring_cases()
+    for name in HATS_NAMES:
+        resp = client.get("/v1/allele/" + name)
+        fx["allele"].append({"input": name, "status": resp.status_code, "expected": resp.json()})
+    for gl in DQ_GL:
+        resp = client.post("/v1/glstring", json={"gl": gl})
+        fx["glstring"].append({"input": gl, "status": resp.status_code, "expected": resp.json()})
+    fx["crosscheck"] = gen_crosscheck_cases(p)
     out = Path(__file__).with_name("fixtures.json")
     out.write_text(json.dumps(fx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print({k: len(v) for k, v in fx.items() if isinstance(v, list)}, "->", out, round(out.stat().st_size / 1e6, 2), "MB")

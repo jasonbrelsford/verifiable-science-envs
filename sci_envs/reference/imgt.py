@@ -684,6 +684,21 @@ class ImgtReference:
         return self._serology.get(allele)
 
     @cached_property
+    def _hats(self) -> dict[str, str]:
+        """Full allele name -> raw HATS value from rel_dna_ser.txt's seventh column
+        (present since 3.64.0; absent or empty before, or for unmapped alleles)."""
+        out = {}
+        for ln in self._read("wmda/rel_dna_ser.txt"):
+            parts = ln.split(";") if ln else []
+            if len(parts) >= 7 and parts[6].strip():
+                out[f"{parts[0]}{parts[1]}"] = parts[6].strip()
+        return out
+
+    def hats(self, allele: str) -> Optional[str]:
+        """Raw HATS value of an assigned allele (DQA1*05:01:01:01 -> '05'), or None."""
+        return self._hats.get(allele)
+
+    @cached_property
     def serology_relations(self) -> list[tuple[str, str, tuple[str, ...], tuple[str, ...]]]:
         """(locus, broad, splits, associated) from rel_ser_ser.txt."""
         out = []
