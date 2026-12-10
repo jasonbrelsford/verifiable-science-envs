@@ -5,7 +5,8 @@
 // — the caller decides how to render that as HTTP or as an MCP tool result.
 // Licence: PolyForm Noncommercial 1.0.0 (edge/LICENSE).
 
-import { FRAMEWORKS, countGlTokens, MAX_GL_CHARS, MAX_GL_ALLELES } from "./engine.js";
+import { FRAMEWORKS, countGlTokens, MAX_GL_CHARS, MAX_GL_ALLELES,
+  CROSSCHECK_KINDS, MAX_CROSSCHECK_INPUT, MAX_CROSSCHECK_CLAIM } from "./engine.js";
 import { batchDetail, spendIssuance, KEYS_PER_IP_PER_DAY } from "./quota.js";
 import { TIER_LIMITS } from "./keys.js";
 
@@ -97,6 +98,33 @@ export async function doGlString(eng, manifest, gl) {
   if (countGlTokens(s) > MAX_GL_ALLELES) return bad(422, `gl must contain at most ${MAX_GL_ALLELES} alleles`);
   const body = await eng.glString(gl);
   return good(body, countGlTokens(s));
+}
+
+// /v1/crosscheck (service/crosscheck.py validate()): another tool's results, one
+// item each. Capped and billed like /v1/normalize: the tier's typings cap applies
+// to items, and each item is one unit.
+export function validateCrosscheck(items, limit) {
+  if (!Array.isArray(items)) return "items must be a list of {kind, input, claim} objects";
+  if (items.length > limit) return null;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (!it || typeof it !== "object" || Array.isArray(it)) return `items[${i}] must be an object with kind, input and claim`;
+    if (!CROSSCHECK_KINDS.includes(it.kind)) return `items[${i}].kind must be one of ${CROSSCHECK_KINDS.join(", ")}`;
+    if (typeof it.input !== "string" || !it.input.trim() || it.input.length > MAX_CROSSCHECK_INPUT)
+      return `items[${i}].input must be a non-empty string of at most ${MAX_CROSSCHECK_INPUT} characters`;
+    if (typeof it.claim !== "string" || !it.claim.trim() || it.claim.length > MAX_CROSSCHECK_CLAIM)
+      return `items[${i}].claim must be a non-empty string of at most ${MAX_CROSSCHECK_CLAIM} characters`;
+  }
+  return null;
+}
+
+export async function doCrosscheck(eng, manifest, items, { tier = "enterprise", cap = MAX_TYPINGS } = {}) {
+  const limit = Math.min(cap, MAX_TYPINGS);
+  const v = validateCrosscheck(items, limit);
+  if (v) return bad(422, v);
+  if (items.length > limit) return bad(422, batchDetail(tier, limit, items.length), { code: "batch_over_cap" });
+  const body = await eng.crosscheck(items);
+  return good(body, items.length);
 }
 
 // ----------------------------------------------------------- beta signup

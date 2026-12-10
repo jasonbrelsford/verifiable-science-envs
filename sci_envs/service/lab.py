@@ -24,6 +24,7 @@ from sci_envs.reference.imgt import ImgtReference, ImgtError, split_allele
 from sci_envs.families.nomenclature.normalize import normalize, resolve_name, _members, name_parts
 from sci_envs.families.matching.rules import antigen_of
 from sci_envs.service.protein import ProteinFacts
+from sci_envs.families.nomenclature.hats import dq_heterodimers
 
 ATTRIBUTION = ("Computed from IPD-IMGT/HLA (Barker DJ et al., Nucleic Acids Res 2025), "
                "fetched at runtime from the ANHIG/IMGTHLA mirror under CC-BY-ND.")
@@ -665,8 +666,12 @@ def gl_string(ref: ImgtReference, gl) -> dict:
     loci_out = sorted({e["locus"] for e in alleles_by_text.values() if e["locus"] is not None})
     alleles_out = [alleles_by_text[t] for t in order_list]
 
-    return {
+    out = {
         "release": release, "valid": valid, "normalized_gl": norm_text, "changed": norm_text != s,
         "loci": loci_out, "alleles": alleles_out, "issues": issues, "counts": counts,
-        "attribution": ATTRIBUTION,
     }
+    dq = dq_heterodimers(ref, s, alleles_by_text)
+    if dq:
+        out["dq_heterodimers"] = dq
+    out["attribution"] = ATTRIBUTION
+    return out

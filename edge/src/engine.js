@@ -52,6 +52,20 @@ const NULL = "∅", UNCERTAIN = "?";
 
 // -------------------------------------------------------------- lab toolkit
 export const MAX_GL_CHARS = 100_000, MAX_GL_ALLELES = 5_000;
+// nomenclature/hats.py: Table 5 of the 2026 WHO report (doi:10.1111/tan.70595), and the
+// common DQ heterodimer names. Change both files together.
+export const WHO_TABLE5_DQ = [
+  "DQA01~DQ5", "DQA01~DQ6", "DQA02~DQ2", "DQA02~DQ9",
+  "DQA03~DQ2", "DQA03~DQ4", "DQA03~DQ7", "DQA03~DQ8", "DQA03~DQ9",
+  "DQA04~DQ4", "DQA04~DQ7", "DQA05~DQ2", "DQA05~DQ7", "DQA05~DQ9", "DQA06~DQ7",
+];
+export const DQ_COMMON_NAMES = [
+  { name: "DQ2.5", antigen: "DQA05~DQ2" },
+  { name: "DQ2.2", pair: ["DQA1*02:01", "DQB1*02:02"] },
+  { name: "DQ8.1", pair: ["DQA1*03:01", "DQB1*03:02"] },
+];
+export const CROSSCHECK_KINDS = ["two_field", "g_group", "hats", "dq_heterodimer"];
+export const MAX_CROSSCHECK_INPUT = 256, MAX_CROSSCHECK_CLAIM = 64;
 const LOCUS_PREFIX_RE = /^(?:HLA-)?([A-Za-z]+[0-9]*)\*/;
 
 export const PETERSDORF_RULE =
@@ -423,6 +437,7 @@ export function createEngine({ loadShard, manifest }) {
     if (row?.s === "g") {
       const out = { ...base, status: "group", group_type: name.endsWith("G") ? "G" : "P",
         members_count: row.mc ?? 0, members_sample: row.ms ?? [], attribution: manifest.attribution };
+      if (row.hs !== undefined) out.hats = row.hs;
       if (row.lg !== undefined) out.ligands = row.lg;
       return { status: 200, body: out };
     }
@@ -431,6 +446,7 @@ export function createEngine({ loadShard, manifest }) {
         g_group: row.g ?? null, p_group: row.p ?? null, first_release: row.fr ?? null, confirmed: !!row.c };
       if (row.se !== undefined) out.serology = row.se;
       if (suffixOf(name) === "N") out.null_allele = true;
+      if (row.hs !== undefined) out.hats = row.hs;
       if (row.lg !== undefined) out.ligands = row.lg;
       return { status: 200, body: out };
     }
@@ -440,6 +456,7 @@ export function createEngine({ loadShard, manifest }) {
       const fields = fieldsOf(name);
       const resolution = fields != null ? resolutionOf(fields) : null;
       if (resolution) out.resolution = resolution;
+      if (row.hs !== undefined) out.hats = row.hs;
       if (row.lg !== undefined) out.ligands = row.lg;
       return { status: 200, body: out };
     }
@@ -816,10 +833,126 @@ export function createEngine({ loadShard, manifest }) {
     const lociOut = sortedUnique(Object.values(allelesByText).map((e) => e.locus).filter((l) => l != null));
     const allelesOut = orderList.map((t) => allelesByText[t]);
 
-    return {
+    const out = {
       release, valid, normalized_gl: normText, changed: normText !== s,
-      loci: lociOut, alleles: allelesOut, issues, counts, attribution: manifest.attribution,
+      loci: lociOut, alleles: allelesOut, issues, counts,
     };
+    const dq = await dqHeterodimers(s, allelesByText);
+    if (dq.length) out.dq_heterodimers = dq;
+    out.attribution = manifest.attribution;
+    return out;
+  }
+
+  // ------------------------------------------ DQ heterodimers (nomenclature/hats.py)
+  // hats.dq_heterodimers(): one cis entry per haplotype with exactly one DQA1 list and one
+  // DQB1 list whose names all resolve, plus two trans entries for a genotype of two such.
+  async function hatsOf(name) {
+    const row = await lookup(stripPrefix(name));
+    return row?.hs ?? [];
+  }
+  async function dqChain(entries) {
+    const hats = new Set(), twoField = [], unmapped = [];
+    for (const e of entries) {
+      const hs = await hatsOf(e.current_name);
+      if (hs.length) for (const h of hs) hats.add(h);
+      else unmapped.push(e.token);
+      twoField.push((await normalizeOne(e.current_name)).allele_2field);
+    }
+    return { hats: Array.from(hats).sort(), twoField, unmapped };
+  }
+  function dqCommonNames(antigens, dqa2f, dqb2f) {
+    const names = [];
+    for (const alias of DQ_COMMON_NAMES) {
+      if (alias.antigen !== undefined) {
+        if (antigens.length === 1 && antigens[0] === alias.antigen) names.push(alias.name);
+      } else {
+        const [a, b] = alias.pair;
+        if (dqa2f.length && dqb2f.length && dqa2f.every((x) => x === a) && dqb2f.every((x) => x === b))
+          names.push(alias.name);
+      }
+    }
+    return names;
+  }
+  async function dqEntry(phase, dqa, dqb) {
+    const a = await dqChain(dqa.entries), b = await dqChain(dqb.entries);
+    const antigens = [];
+    for (const x of a.hats) for (const y of b.hats) antigens.push(`${x}~${y}`);
+    antigens.sort();
+    const out = { phase, dqa1: dqa.text, dqb1: dqb.text, antigens,
+      who_table5: antigens.filter((g) => WHO_TABLE5_DQ.includes(g)),
+      names: dqCommonNames(antigens, a.twoField, b.twoField) };
+    const unmapped = [...a.unmapped, ...b.unmapped];
+    if (unmapped.length) out.unmapped = unmapped;
+    return out;
+  }
+  function dqSide(hapText, allelesByText) {
+    const sides = { DQA1: [], DQB1: [] };
+    for (const lst of hapText.split("~")) {
+      const toks = lst.split("/").map((p) => p.trim());
+      const entries = toks.map((t) => (hasOwn(allelesByText, t) ? allelesByText[t] : undefined));
+      if (toks.some((t, i) => t === "" || entries[i] === undefined || entries[i].current_name == null)) continue;
+      const loci = new Set(entries.map((e) => e.locus));
+      if (loci.size === 1) {
+        const locus = [...loci][0];
+        if (hasOwn(sides, locus)) sides[locus].push({ text: lst.trim(), entries });
+      }
+    }
+    if (sides.DQA1.length === 1 && sides.DQB1.length === 1) return { dqa: sides.DQA1[0], dqb: sides.DQB1[0] };
+    return null;
+  }
+  async function dqHeterodimers(s, allelesByText) {
+    const out = [];
+    for (const block of s.split("^")) {
+      for (const genotype of block.split("|")) {
+        const haps = genotype.split("+").map((h) => dqSide(h, allelesByText));
+        for (const h of haps) if (h) out.push(await dqEntry("cis", h.dqa, h.dqb));
+        if (haps.length === 2 && haps[0] && haps[1]) {
+          const [h0, h1] = haps;
+          out.push(await dqEntry("trans", h0.dqa, h1.dqb));
+          out.push(await dqEntry("trans", h1.dqa, h0.dqb));
+        }
+      }
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------- /v1/crosscheck
+  // service/crosscheck.py: another tool's results, one verdict each.
+  async function crosscheckExpected(kind, inp) {
+    if (kind === "two_field" || kind === "g_group") {
+      const n = await normalizeOne(inp);
+      const v = kind === "two_field" ? n.allele_2field : n.g_group;
+      return v === "UNRESOLVABLE" ? null : v;
+    }
+    if (kind === "hats") {
+      const [name] = await resolveName(inp);
+      const hs = name ? await hatsOf(name) : [];
+      return hs.length ? hs : null;
+    }
+    const g = await glString(inp);
+    const set = new Set();
+    for (const e of g.dq_heterodimers ?? []) for (const x of [...e.antigens, ...e.names]) set.add(x);
+    return set.size ? Array.from(set).sort() : null;
+  }
+  async function crosscheck(items) {
+    await warm(items.filter((it) => it.kind !== "dq_heterodimer").map((it) => it.input));
+    const rows = [], counts = { pass: 0, fail: 0, unresolvable: 0 };
+    for (const it of items) {
+      const kind = it.kind, inp = it.input.trim(), claim = it.claim.trim();
+      const exp = await crosscheckExpected(kind, inp);
+      let verdict;
+      if (exp === null) verdict = "unresolvable";
+      else if (kind === "g_group" && exp === "NONE") {
+        // an allele in no G group: NONE, or the allele itself as reduction tools write it
+        const [name] = await resolveName(inp);
+        verdict = ["NONE", name].includes(stripPrefix(claim)) ? "pass" : "fail";
+      } else if (kind === "two_field" || kind === "g_group") verdict = stripPrefix(claim) === exp ? "pass" : "fail";
+      else verdict = exp.includes(stripPrefix(claim)) ? "pass" : "fail";
+      counts[verdict] += 1;
+      rows.push({ kind, input: inp, claim, verdict, expected: exp });
+    }
+    return { release: manifest.release, items: rows, counts,
+      all_pass: rows.length > 0 && counts.pass === rows.length, attribution: manifest.attribution };
   }
 
   // ---------------------------------------------------------------- /v1/match
@@ -897,6 +1030,6 @@ export function createEngine({ loadShard, manifest }) {
     return out;
   }
 
-  return { lookup, resolveName, normalizeOne, antigenOf, verify, normalizeBatch, allele, match,
+  return { lookup, resolveName, normalizeOne, antigenOf, verify, normalizeBatch, allele, match, crosscheck,
     checkTyping, compat, glString };
 }

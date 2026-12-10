@@ -19,6 +19,7 @@ Row schema (compact keys; absent = null/false):
   fr   first release the exact name appeared
   c    confirmed
   se   serology columns {unambiguous,possible,assumed,expert}
+  hs   HATS antigen names (sorted, distinct over the name's member alleles) for s in v/g
   mc/ms members_count / first 10 members for a valid prefix or a G/P group (s=="g")
   lg   ligands(ref, pf, key) (sci_envs/service/lab.py §2) for s=="v" and s=="g" rows
        whose key is a class I (A/B/C) name; absent otherwise. Row facts only (leader/
@@ -44,6 +45,7 @@ from sci_envs.reference.netfetch import fetch_bytes
 from sci_envs.families.nomenclature.normalize import normalize, resolve_name, _members
 from sci_envs.families.matching.rules import antigen_of
 from sci_envs.service import lab
+from sci_envs.families.nomenclature.hats import hats_names
 
 SHARD_RE = re.compile(r"^(?:HLA-)?([A-Za-z]+[0-9]*)\*(\d{2})")
 
@@ -117,6 +119,9 @@ def _row(r: ImgtReference, pf, key: str) -> dict | None:
         members = _members(r, bare)
         row["mc"], row["ms"] = len(members), members[:10]
     if s in ("v", "g"):
+        hs = hats_names(r, bare)
+        if hs:
+            row["hs"] = hs
         locus = bare.split("*", 1)[0]
         if locus in ("A", "B", "C"):
             lg = lab.ligands(r, pf, bare)

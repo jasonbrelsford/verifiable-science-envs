@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 
 import { createEngine } from "../src/engine.js";
-import { doGlString } from "../src/handlers.js";
+import { doGlString, doCrosscheck } from "../src/handlers.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pub = path.join(here, "..", "public");
@@ -178,4 +178,20 @@ test("normalize and allele read Cw*07:02 as a deprecated spelling of C*07:02 (#8
   assert.deepEqual(x.body.flags, ["deprecated_name", "xx_code"]);
   const m = await engine.allele("Cw*07:AB");
   assert.equal(m.body.status, "mac_code");
+});
+
+test(`crosscheck: ${fx.crosscheck.length} batches`, async () => {
+  for (const c of fx.crosscheck) {
+    const r = await doCrosscheck(engine, manifest, c.input);
+    if (c.status === 200) {
+      assert.equal(r.ok, true, `unexpected error for ${JSON.stringify(c.input).slice(0, 200)}: ${r.detail}`);
+      delete r.body.attribution;
+      delete c.expected.attribution;
+      assert.deepEqual(r.body, c.expected, `crosscheck mismatch for ${JSON.stringify(c.input).slice(0, 200)}`);
+    } else {
+      assert.equal(r.ok, false, `expected a ${c.status} for ${JSON.stringify(c.input)}`);
+      assert.equal(r.status, c.status, `status mismatch for ${JSON.stringify(c.input)}`);
+      assert.equal(r.detail, c.expected.detail, `detail mismatch for ${JSON.stringify(c.input)}`);
+    }
+  }
 });

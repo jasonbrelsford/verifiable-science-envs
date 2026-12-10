@@ -26,6 +26,8 @@ from sci_envs.reference.imgt import (ImgtReference, ImgtError, split_allele, str
 from sci_envs.families.nomenclature.normalize import normalize, resolve_name, legacy_to_colon
 from sci_envs.families.matching.rules import FRAMEWORKS, score
 from sci_envs.service import lab
+from sci_envs.service import crosscheck
+from sci_envs.families.nomenclature.hats import hats_names
 
 TAG = os.environ.get("HLA_VERIFY_TAG", "v3.66.0-alpha")
 ATTRIBUTION = ("Computed from IPD-IMGT/HLA (Barker DJ et al., Nucleic Acids Res 2025), "
@@ -254,6 +256,9 @@ def _allele_facts(r: ImgtReference, bare: str, name: str) -> dict:
         out = {"release": r.release, "name": name, "status": "group",
                "group_type": "G" if bare.endswith("G") else "P",
                "members_count": len(members), "members_sample": members[:10], "attribution": ATTRIBUTION}
+        hs = hats_names(r, bare)
+        if hs:
+            out["hats"] = hs
         ligs = lab.ligands(r, pf(), bare)
         if ligs is not None:
             out["ligands"] = ligs
@@ -289,6 +294,9 @@ def _allele_facts(r: ImgtReference, bare: str, name: str) -> dict:
             resolution = _resolution_of(fields)
             if resolution is not None:
                 out["resolution"] = resolution
+    hs = hats_names(r, bare)
+    if hs:
+        out["hats"] = hs
     ligs = lab.ligands(r, pf(), bare)
     if ligs is not None:
         out["ligands"] = ligs
@@ -341,6 +349,20 @@ async def glstring(request: Request, _: None = Depends(_auth)):
         raise HTTPException(422, str(e))
     _stats["tokens_checked"] += lab.count_gl_tokens(gl.strip())
     return out
+
+
+@app.post("/v1/crosscheck")
+async def crosscheck_route(request: Request, _: None = Depends(_auth)):
+    """Check another tool's results (two-field names, G groups, HATS antigens, DQ heterodimers)."""
+    r = ref()
+    _stats["requests"] += 1
+    body = await request.json()
+    items = body.get("items") if isinstance(body, dict) else None
+    err = crosscheck.validate(items)
+    if err:
+        raise HTTPException(422, err)
+    _stats["tokens_checked"] += len(items)
+    return crosscheck.crosscheck(r, items, ATTRIBUTION)
 
 
 @app.get("/", response_class=HTMLResponse)

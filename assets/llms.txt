@@ -44,6 +44,9 @@ release; verification is pinned to an exact release version.
                                                          valid_prefix also carries resolution (fields/level/distinguishes);
                                                          A*0101, A*02:XX, A*02:01g resolve (+resolves_to, flag); A*02:AB -> mac_code
     POST /v1/match     {"framework": "8/8", "recipient": {...}, "donor": {...}} -> count, verdicts, GvH/HvG, flags
+    POST /v1/crosscheck {"items": [{"kind": "two_field" | "g_group" | "hats" | "dq_heterodimer",
+                         "input": "DQA1*05:01~DQB1*02:01", "claim": "DQ2.5"}, ...]}
+                                                      -> pass | fail | unresolvable per item, with the expected value
     POST /v1/beta-signup {"email": "...", "org": "...", "use_case": "...", "source": "..."} -> beta list, recorded | already_recorded
     POST /v1/research-access {"email": "...", "institution": "...", "use_case": "...", "expected_volume": "...", "source": "..."}
                                                       -> free academic/nonprofit access application, recorded | already_recorded
@@ -58,7 +61,7 @@ release; verification is pinned to an exact release version.
 - MCP server (add HLA-Verify as agent tools):
     Remote (Streamable HTTP, no install): https://api.hlaverify.com/mcp
       tools: verify_text, normalize_allele, allele_info, match_score, check_typing,
-      donor_compat, validate_gl_string, pgx_lookup, pgx_pair, translate_names,
+      donor_compat, validate_gl_string, crosscheck_results, pgx_lookup, pgx_pair, translate_names,
       release_diff, allele_history, about, beta_signup,
       research_access (donor_compat, pgx_lookup and pgx_pair are decision support only;
       beta_signup and research_access are the only tools that write)

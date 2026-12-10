@@ -10,7 +10,7 @@
 // Licence: PolyForm Noncommercial 1.0.0 (edge/LICENSE).
 
 import { FRAMEWORKS } from "./engine.js";
-import { doVerify, doNormalize, doAllele, doMatch, doTypingCheck, doCompat, doGlString, doBetaSignup,
+import { doVerify, doNormalize, doAllele, doMatch, doTypingCheck, doCompat, doGlString, doCrosscheck, doBetaSignup,
   doResearchAccess, MAX_TEXT, MAX_TYPINGS, MAX_NAME, MAX_GL_CHARS, MAX_EMAIL, MAX_ORG, MAX_USE_CASE, MAX_SOURCE,
   MAX_INSTITUTION, MAX_RESEARCH_USE_CASE, MAX_EXPECTED_VOLUME } from "./handlers.js";
 import { TIER_LIMITS } from "./keys.js";
@@ -197,6 +197,7 @@ const ALLELE_OUT = {
       additionalProperties: STR_LIST,
     },
     null_allele: { type: "boolean", description: "assigned: true for an N (null, not expressed) allele." },
+    hats: { type: "array", items: STR, description: "assigned, valid_prefix, group: HATS antigen names (IPD-IMGT/HLA rel_dna_ser.txt column 7, release 3.64.0 on) over the name's member alleles, written as antigens: DQA1 as DQA01-DQA06 and DQB1 as DQ2..DQ9 (2026 WHO report, doi:10.1111/tan.70595), DRB1 as DR, C as Cw, DPA1/DPB1 as DPA/DPB. Absent when none is assigned." },
     ligands: LIGANDS,
     group_type: { type: "string", enum: ["G", "P"], description: "group: whether the name is a G group (identical exons 2+3 / exon 2) or a P group (identical peptide-binding domain)." },
     members_count: { type: "integer", description: "valid_prefix / group: number of assigned alleles under the prefix or in the group." },
@@ -339,6 +340,21 @@ const GL_OUT = {
         },
       },
     },
+    dq_heterodimers: {
+      type: "array",
+      description: "Present when the GL String names a DQA1~DQB1 haplotype: one cis entry per haplotype with exactly one DQA1 list and one DQB1 list, plus two trans entries for a genotype of two such haplotypes.",
+      items: {
+        type: "object", required: ["phase", "dqa1", "dqb1", "antigens", "who_table5", "names"],
+        properties: {
+          phase: { type: "string", enum: ["cis", "trans"] },
+          dqa1: STR, dqb1: STR,
+          antigens: { type: "array", items: STR, description: "Every DQA1 HATS antigen ~ every DQB1 HATS antigen across the lists, e.g. DQA05~DQ2 (2026 WHO report format)." },
+          who_table5: { type: "array", items: STR, description: "The antigens listed in Table 5 of the 2026 WHO report (cis-encoded DQ heterodimers)." },
+          names: { type: "array", items: STR, description: "Common names every combination satisfies: DQ2.5 (antigen DQA05~DQ2), DQ2.2 (DQA1*02:01 with DQB1*02:02), DQ8.1 (DQA1*03:01 with DQB1*03:02)." },
+          unmapped: { type: "array", items: STR, description: "Tokens with no HATS antigen in this release." },
+        },
+      },
+    },
     issues: {
       type: "array",
       items: {
@@ -449,9 +465,31 @@ const PGX_PAIR_OUT = {
   },
 };
 
+const CROSSCHECK_OUT = {
+  type: "object",
+  required: ["release", "items", "counts", "all_pass"],
+  properties: {
+    release: RELEASE,
+    items: {
+      type: "array", description: "One verdict per item sent, in the order sent.",
+      items: {
+        type: "object", required: ["kind", "input", "claim", "verdict", "expected"],
+        properties: {
+          kind: { type: "string", enum: ["two_field", "g_group", "hats", "dq_heterodimer"] },
+          input: STR, claim: STR,
+          verdict: { type: "string", enum: ["pass", "fail", "unresolvable"], description: "unresolvable: this release gives no expected value for the input, so the claim is not judged." },
+          expected: { type: ["string", "array", "null"], items: STR, description: "What IPD-IMGT/HLA gives: a name for two_field and g_group, the accepted names for hats and dq_heterodimer, null when unresolvable." },
+        },
+      },
+    },
+    counts: { type: "object", properties: { pass: { type: "integer" }, fail: { type: "integer" }, unresolvable: { type: "integer" } } },
+    all_pass: { type: "boolean", description: "true when every item passed." },
+  },
+};
+
 const OUTPUT_SCHEMAS = {
   verify_text: VERIFY_OUT, normalize_allele: NORMALIZE_OUT, allele_info: ALLELE_OUT, match_score: MATCH_OUT,
-  check_typing: TYPING_OUT, donor_compat: COMPAT_OUT, validate_gl_string: GL_OUT, beta_signup: BETA_OUT,
+  check_typing: TYPING_OUT, donor_compat: COMPAT_OUT, validate_gl_string: GL_OUT, crosscheck_results: CROSSCHECK_OUT, beta_signup: BETA_OUT,
   research_access: RESEARCH_OUT, about: ABOUT_OUT, pgx_lookup: PGX_SCREEN_OUT, pgx_pair: PGX_PAIR_OUT,
   translate_names: { type: "object" }, release_diff: { type: "object" }, allele_history: { type: "object" },
 };
@@ -606,6 +644,38 @@ function toolDefs() {
         required: ["gl"],
         properties: { gl: { type: "string", maxLength: MAX_GL_CHARS, description:
           "GL String to validate and normalize. Allele names and GL grammar only, never patient identifiers." } },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "crosscheck_results",
+      description:
+        "Check another tool's HLA results against IPD-IMGT/HLA. Send what your reduction " +
+        "library, LIMS or matching program produced, one item per result, and get pass, fail " +
+        "or unresolvable for each with the expected value. Kinds: two_field (the current " +
+        "two-field name of an allele), g_group (its G group; an allele in no G group passes as " +
+        "NONE or as its own name), hats (one of its HATS antigen " +
+        "names, e.g. DQA05, DQ2, DR17), dq_heterodimer (input a DQA1~DQB1 haplotype or a " +
+        "genotype of two as a GL String; claim a DQ heterodimer antigen such as DQA05~DQ2 or a " +
+        "common name such as DQ2.5). Up to the same batch size as normalize. Allele names " +
+        "only; never send patient identifiers.",
+      inputSchema: {
+        type: "object",
+        required: ["items"],
+        properties: {
+          items: {
+            type: "array", maxItems: MAX_TYPINGS, description: "The results to check.",
+            items: {
+              type: "object", required: ["kind", "input", "claim"],
+              properties: {
+                kind: { type: "string", enum: ["two_field", "g_group", "hats", "dq_heterodimer"] },
+                input: { type: "string", maxLength: 256, description: "The allele name or GL String your tool was given." },
+                claim: { type: "string", maxLength: 64, description: "What your tool answered for it." },
+              },
+              additionalProperties: false,
+            },
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -899,6 +969,12 @@ async function callTool(name, args, eng, manifest, beta) {
     case "validate_gl_string": {
       if (typeof args.gl !== "string") return errResult("gl must be a string");
       const r = await doGlString(eng, manifest, args.gl);
+      return r.ok ? okResult(r.body, r.units) : errResult(r.detail, r.unmet);
+    }
+    case "crosscheck_results": {
+      const tier = (beta && beta.who && beta.who.tier) || "enterprise";
+      const cap = (TIER_LIMITS[tier] || TIER_LIMITS.free).typings;
+      const r = await doCrosscheck(eng, manifest, args.items, { tier, cap });
       return r.ok ? okResult(r.body, r.units) : errResult(r.detail, r.unmet);
     }
     case "translate_names":
