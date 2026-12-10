@@ -49,6 +49,12 @@ export const FRAMEWORKS = {
   antigen: [["A", "antigen"], ["B", "antigen"], ["C", "antigen"], ["DRB1", "antigen"], ["DQB1", "antigen"]],
 };
 const NULL = "∅", UNCERTAIN = "?";
+// rules.py serologic and slash-list match input (R1)
+const SEROLOGY_INPUT_LOCI = ["A", "B", "C", "DRB1", "DQB1"];
+const SER_PREFIX = { A: "A", B: "B", C: "C", CW: "C", DR: "DRB1", DQ: "DQB1" };
+const SER_RE = /^(?:HLA-)?(A|B|CW|C|DR|DQ)([0-9]{1,2})$/i;
+const SER_BARE_RE = /^[0-9]{1,2}$/;
+const LIST_FIELDS_RE = /^[0-9]{2,}(?::[0-9]{2,}){0,3}[A-Za-z]?$/;
 
 // -------------------------------------------------------------- lab toolkit
 export const MAX_GL_CHARS = 100_000, MAX_GL_ALLELES = 5_000;
@@ -1002,25 +1008,78 @@ export function createEngine({ loadShard, manifest }) {
   }
 
   // ---------------------------------------------------------------- /v1/match
-  async function pairTokens(pair, level) {
+  // rules.two_field()
+  async function twoField(reported) {
+    const n = await normalizeLenient(reported);
+    if (n.allele_2field === "UNRESOLVABLE") return null;
+    // a first-field-only typing (A*02, A*02:XX) cannot be compared at allele level unless
+    // that one-field name is itself an assigned allele (MICA*008)
+    if (!n.allele_2field.split("*", 2)[1].includes(":")) {
+      const row = await lookup(n.allele_2field);
+      if (!row?.ex) return null;
+    }
+    return n.allele_2field;
+  }
+  // rules.serology_antigen(): the antigen a serologic typing (A2, Cw6, DR4, or a bare
+  // number under its locus key) stands for, UNCERTAIN when it cannot be compared (another
+  // locus's antigen, a broad with splits, one no allele maps to), null when not serology.
+  function serologyAntigen(locus, reported) {
+    const t = reported.trim();
+    const m = SER_RE.exec(t);
+    let a;
+    if (m) {
+      if (SER_PREFIX[m[1].toUpperCase()] !== locus) return UNCERTAIN;
+      a = String(parseInt(m[2], 10));
+    } else if (SER_BARE_RE.test(t) && SEROLOGY_INPUT_LOCI.includes(locus)) {
+      a = String(parseInt(t, 10));
+    } else return null;
+    const sets = manifest.serology_inputs?.[locus];
+    if (!sets || sets.broad.includes(a) || !sets.antigens.includes(a)) return UNCERTAIN;
+    return a;
+  }
+  // rules.list_pieces(): the names in a slash list (A*02:01/A*02:05, A*02:01/02:05)
+  function listPieces(reported) {
+    if (!reported.includes("/")) return null;
+    const pieces = reported.trim().split("/").map((p) => p.trim());
+    if (pieces.length < 2 || !pieces[0].includes("*") || pieces.some((p) => !p)) return null;
+    const loc = pieces[0].split("*")[0];
+    return [pieces[0], ...pieces.slice(1).map((p) =>
+      p.includes("*") ? p : (LIST_FIELDS_RE.test(p) ? `${loc}*${p}` : p))];
+  }
+  // rules.slot_token() -> [token, flags]
+  async function slotToken(locus, reported, level) {
+    const pieces = listPieces(reported);
+    if (pieces !== null) {
+      const toks = [];
+      for (const p of pieces) toks.push((await slotToken(locus, p, level))[0]);
+      const bad = level === "allele" ? null : UNCERTAIN;
+      if (toks.some((t) => t === null || t === UNCERTAIN) || new Set(toks).size !== 1)
+        return [bad, ["allele_list"]];
+      return [toks[0], ["allele_list"]];
+    }
+    if (level === "allele") {
+      const t = await twoField(reported);
+      if (t === null && serologyAntigen(locus, reported) !== null) return [null, ["serology_input"]];
+      return [t, []];
+    }
+    const t = await antigenOf(reported);
+    if (t === UNCERTAIN) {
+      const a = serologyAntigen(locus, reported);
+      if (a !== null) return [a, ["serology_input"]];
+    }
+    return [t, []];
+  }
+  async function pairTokens(pair, level, locus) {
     const out = [];
     for (const reported of pair) {
+      const [t] = await slotToken(locus, reported, level);
       if (level === "allele") {
-        const n = await normalizeLenient(reported);
-        if (n.allele_2field === "UNRESOLVABLE") return null;
-        // rules.two_field(): a first-field-only typing (A*02, A*02:XX) cannot be compared at
-        // allele level unless that one-field name is itself an assigned allele (MICA*008)
-        if (!n.allele_2field.split("*", 2)[1].includes(":")) {
-          const row = await lookup(n.allele_2field);
-          if (!row?.ex) return null;
-        }
-        out.push(n.allele_2field);
+        if (t === null) return null;
       } else {
-        const t = await antigenOf(reported);
         if (t === UNCERTAIN) return null;
         if (t === NULL) continue;
-        out.push(t);
       }
+      out.push(t);
     }
     return out;
   }
@@ -1030,9 +1089,10 @@ export function createEngine({ loadShard, manifest }) {
       const [name, fl] = await resolveLenient(reported);
       if (name && suffixOf(name) === "N") flags.push("null_allele");
       if (fl.includes("format_variant")) flags.push("format_variant");
+      flags.push(...(await slotToken(locus, reported, level))[1]);
     }
-    const r = await pairTokens(recipient, level);
-    const d = await pairTokens(donor, level);
+    const r = await pairTokens(recipient, level, locus);
+    const d = await pairTokens(donor, level, locus);
     if (r === null || d === null)
       return { locus, level, verdict: "potential", mismatches: 0, hvg: 0, gvh: 0,
         flags: sortedUnique([...flags, "resolution_insufficient"]) };
@@ -1077,6 +1137,6 @@ export function createEngine({ loadShard, manifest }) {
     return out;
   }
 
-  return { lookup, resolveName, normalizeOne, resolveLenient, normalizeLenient, antigenOf, verify, normalizeBatch, allele, match, crosscheck,
+  return { lookup, resolveName, normalizeOne, resolveLenient, normalizeLenient, antigenOf, slotToken, verify, normalizeBatch, allele, match, crosscheck,
     checkTyping, compat, glString };
 }
