@@ -21,7 +21,8 @@ import re
 from typing import Optional
 
 from sci_envs.reference.imgt import ImgtReference, ImgtError, split_allele
-from sci_envs.families.nomenclature.normalize import normalize, resolve_name, _members, name_parts
+from sci_envs.families.nomenclature.normalize import (normalize, resolve_name, _members, name_parts,
+                                                     normalize_lenient, resolve_lenient)
 from sci_envs.families.matching.rules import antigen_of
 from sci_envs.service.protein import ProteinFacts
 from sci_envs.families.nomenclature.hats import dq_heterodimers
@@ -222,8 +223,8 @@ def _check(ref: ImgtReference, pf: ProteinFacts, typing: dict):
         canonical_lookup[key] = canon
         rows = []
         for s in strings:
-            name, flags = resolve_name(ref, s)
-            n = normalize(ref, s)
+            name, flags = resolve_lenient(ref, s)
+            n = normalize_lenient(ref, s)
             if name is None:
                 status = "unresolvable"
             elif "deprecated_name" in flags:
@@ -254,6 +255,9 @@ def _check(ref: ImgtReference, pf: ProteinFacts, typing: dict):
             if status == "renamed":
                 issues.append(_issue("warning", key, "deprecated_name",
                                       f"'{s}' is an outdated name; current name is {current_name}"))
+            if name is not None and "format_variant" in flags:
+                issues.append(_issue("warning", key, "format_variant",
+                                      f"'{s}' is not written in standard form; read as {current_name}"))
             if string_locus is not None and string_locus != canon:
                 issues.append(_issue("error", key, "locus_mismatch", f"{s} is a {string_locus} allele listed under {key}"))
             if "null_allele" in row_flags:

@@ -470,6 +470,53 @@ def gen_reduce_cases() -> list[dict]:
     return [{"input": t, "level": lv, "expected": reduce_typing(r, red, t, lv)} for t, lv in cases]
 
 
+# formatting variants on typing inputs (normalize.format_candidates): fixed cases, drawn with
+# their own rng after every other section so the earlier fixtures stay exactly as they were
+FORMAT_VARIANTS = ["a*02:01", "A*02 :01", "DRB1 04:01", "A0201", "cw*07:02", "CW*07:02", "a*02:01:01g",
+                   "a*02:01g", "dpb1*04:01p", "a*24:09n", "hla-b*07:02", "b * 08:01", "DRB10401", "Cw0702",
+                   "a*02:ab", "x*99:99", "a*99:99", "A*02:01", "Cw*07:02", " drb1*15:01 ", "dqb1*06:02",
+                   "B4402N", "c*07:01:01:01", "a*02:xx"]
+
+
+def gen_format_cases() -> dict:
+    frng = random.Random(20261211)
+    out = {"normalize": [], "match": [], "typing_check": [], "compat": []}
+    resp = client.post("/v1/normalize", json={"typings": FORMAT_VARIANTS})
+    out["normalize"].append({"input": FORMAT_VARIANTS, "status": resp.status_code, "expected": resp.json()})
+    def vary(a: str) -> str:
+        k = frng.choice(["lower", "space", "star", "plain"])
+        if k == "lower":
+            return a.lower()
+        if k == "space":
+            return a.replace("*", " * ", 1)
+        if k == "star":
+            return a.replace("*", " ", 1)
+        return a
+    for _ in range(40):
+        fw = frng.choice(list(FRAMEWORKS))
+        rec, don = {}, {}
+        for l, _lvl in FRAMEWORKS[fw]:
+            al = [x for x in by_locus.get(l, []) if not x.endswith("N")]
+            pair = [prefixes(frng.choice(al), 2), prefixes(frng.choice(al), 2)]
+            rec[l] = [vary(x) for x in pair]
+            don[l] = [vary(x) if frng.random() < 0.7 else prefixes(frng.choice(al), 2) for x in pair]
+        s = score(r, fw, rec, don)
+        out["match"].append({"input": {"framework": fw, "recipient": rec, "donor": don}, "expected": {
+            "release": r.release, "framework": fw, "count": s["count"], "verdicts": s["verdicts"],
+            "hvg_mismatches": s["hvg_mismatches"], "gvh_mismatches": s["gvh_mismatches"], "flags": s["flags"]}})
+    for _ in range(12):
+        t = {l: [vary(prefixes(frng.choice(by_locus[l]), 2)) for _ in range(2)] for l in LOCI_MAIN}
+        t["A"].append(frng.choice(FORMAT_VARIANTS))
+        resp = client.post("/v1/typing/check", json={"typing": t})
+        out["typing_check"].append({"input": t, "status": resp.status_code, "expected": resp.json()})
+    for _ in range(8):
+        rec = {l: [vary(prefixes(frng.choice(by_locus[l]), 2)) for _ in range(2)] for l in LOCI_MAIN}
+        don = {l: [vary(x) for x in v] for l, v in rec.items()}
+        resp = client.post("/v1/compat", json={"recipient": rec, "donor": don})
+        out["compat"].append({"input": {"recipient": rec, "donor": don}, "status": resp.status_code, "expected": resp.json()})
+    return out
+
+
 def main():
     p = pool()
     fx = {"release": r.release, "verify": [], "normalize": [], "allele": [], "match": [],
@@ -510,6 +557,8 @@ def main():
         fx["glstring"].append({"input": gl, "status": resp.status_code, "expected": resp.json()})
     fx["crosscheck"] = gen_crosscheck_cases(p)
     fx["reduce"] = gen_reduce_cases()
+    for k, v in gen_format_cases().items():
+        fx[k].extend(v)
     out = Path(__file__).with_name("fixtures.json")
     out.write_text(json.dumps(fx, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print({k: len(v) for k, v in fx.items() if isinstance(v, list)}, "->", out, round(out.stat().st_size / 1e6, 2), "MB")

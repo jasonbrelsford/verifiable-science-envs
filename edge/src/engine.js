@@ -282,9 +282,53 @@ export function createEngine({ loadShard, manifest }) {
     return { allele_2field: "UNRESOLVABLE", g_group: "UNRESOLVABLE", flags: ["nonexistent_allele"] };
   }
 
+  // normalize.format_candidates() / lenient_form(): typing inputs (normalize batch, typing
+  // check, compat, match) also accept a formatting variant of a name that does not resolve as
+  // written (a*02:01, A*02 :01, DRB1 04:01, A0201, cw*07:02), read as the cleaned name with
+  // format_variant. A name that resolves as written never changes; GL strings, verify,
+  // crosscheck and reduce stay strict.
+  function formatCandidates(reported) {
+    let t = String(reported).trim();
+    if (t.startsWith("HLA-")) t = t.slice(4);
+    const plain = t;
+    if (t.slice(0, 4).toLowerCase() === "hla-") t = t.slice(4);
+    if (/\s/.test(t)) {
+      if (!t.includes("*") && /^[A-Za-z]+[0-9]*\s+\d/.test(t)) t = t.replace(/^([A-Za-z]+[0-9]*)\s+/, "$1*");
+      t = t.replace(/\s+/g, "");
+    }
+    if (!t.includes("*")) {
+      const m = /^([A-Za-z]+[0-9]?)(\d{4,})([NLSCAQnlscaq]?)$/.exec(t);
+      if (m) t = `${m[1]}*${m[2]}${m[3]}`;
+    }
+    const lg = t.endsWith("g");
+    let upper = (lg ? t.slice(0, -1) : t).toUpperCase();
+    if (upper.startsWith("CW*")) upper = "Cw" + upper.slice(2);
+    const out = [];
+    for (const c of lg ? [upper + "g", upper + "G"] : [upper]) if (c !== plain && !out.includes(c)) out.push(c);
+    return out;
+  }
+  async function lenientForm(reported) {
+    const [name, flags] = await resolveName(reported);
+    if (name != null || flags.includes("mac_code")) return [reported, false];
+    for (const cand of formatCandidates(reported)) {
+      if ((await resolveName(cand))[0] != null) return [cand, true];
+    }
+    return [reported, false];
+  }
+  async function resolveLenient(reported) {
+    const [form, fv] = await lenientForm(reported);
+    const [rn, rf, row] = await resolveName(form);
+    return [rn, fv ? sortedUnique([...rf, "format_variant"]) : rf, row];
+  }
+  async function normalizeLenient(reported) {
+    const [form, fv] = await lenientForm(reported);
+    const n = await normalizeOne(form);
+    return fv ? { ...n, flags: sortedUnique([...n.flags, "format_variant"]) } : n;
+  }
+
   // rules.antigen_of()
   async function antigenOf(reported) {
-    const [, , row] = await resolveName(reported);
+    const [, , row] = await resolveLenient(reported);
     return row ? row.ag : UNCERTAIN;
   }
 
@@ -386,8 +430,8 @@ export function createEngine({ loadShard, manifest }) {
     await warm(typings);
     const rows = [];
     for (const s of typings) {
-      const [name] = await resolveName(s);
-      const n = await normalizeOne(s);
+      const [name] = await resolveLenient(s);
+      const n = await normalizeLenient(s);
       rows.push({ reported: s, current_name: name ?? "UNRESOLVABLE", allele_2field: n.allele_2field,
         g_group: n.g_group, flags: n.flags });
     }
@@ -471,8 +515,8 @@ export function createEngine({ loadShard, manifest }) {
 
   // ----------------------------------------------- /v1/typing/check (§3)
   async function checkOneString(s) {
-    const [name, flags] = await resolveName(s);
-    const n = await normalizeOne(s);
+    const [name, flags] = await resolveLenient(s);
+    const n = await normalizeLenient(s);
     const status = name == null ? "unresolvable" : flags.includes("deprecated_name") ? "renamed" : "ok";
     const current_name = name ?? "UNRESOLVABLE";
     const row = {
@@ -616,6 +660,8 @@ export function createEngine({ loadShard, manifest }) {
           issues.push(issue("error", key, "unresolvable", `'${s}' is not a name in release ${release}`));
         if (row.status === "renamed")
           issues.push(issue("warning", key, "deprecated_name", `'${s}' is an outdated name; current name is ${row.current_name}`));
+        if (name != null && row.flags.includes("format_variant"))
+          issues.push(issue("warning", key, "format_variant", `'${s}' is not written in standard form; read as ${row.current_name}`));
         if (stringLocus != null && stringLocus !== canon)
           issues.push(issue("error", key, "locus_mismatch", `${s} is a ${stringLocus} allele listed under ${key}`));
         if (row.flags.includes("null_allele"))
@@ -960,7 +1006,7 @@ export function createEngine({ loadShard, manifest }) {
     const out = [];
     for (const reported of pair) {
       if (level === "allele") {
-        const n = await normalizeOne(reported);
+        const n = await normalizeLenient(reported);
         if (n.allele_2field === "UNRESOLVABLE") return null;
         // rules.two_field(): a first-field-only typing (A*02, A*02:XX) cannot be compared at
         // allele level unless that one-field name is itself an assigned allele (MICA*008)
@@ -981,8 +1027,9 @@ export function createEngine({ loadShard, manifest }) {
   async function locusVerdict(locus, level, recipient, donor) {
     const flags = [];
     for (const reported of [...recipient, ...donor]) {
-      const [name] = await resolveName(reported);
+      const [name, fl] = await resolveLenient(reported);
       if (name && suffixOf(name) === "N") flags.push("null_allele");
+      if (fl.includes("format_variant")) flags.push("format_variant");
     }
     const r = await pairTokens(recipient, level);
     const d = await pairTokens(donor, level);
@@ -1030,6 +1077,6 @@ export function createEngine({ loadShard, manifest }) {
     return out;
   }
 
-  return { lookup, resolveName, normalizeOne, antigenOf, verify, normalizeBatch, allele, match, crosscheck,
+  return { lookup, resolveName, normalizeOne, resolveLenient, normalizeLenient, antigenOf, verify, normalizeBatch, allele, match, crosscheck,
     checkTyping, compat, glString };
 }
