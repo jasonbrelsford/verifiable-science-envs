@@ -17,6 +17,7 @@ import { TIER_LIMITS } from "./keys.js";
 import { getPricing } from "./pricing.js";
 import { summarizeUnmet, rejectionUnmet, EMPTY as NO_UNMET } from "./unmet.js";
 import { doPgxScreen, doPgxPair, SCOPE as PGX_SCOPE, MAX_PGX_ALLELES } from "./pgx.js";
+import { doReduce, LEVELS as REDUCE_LEVELS, MAX_TYPINGS as MAX_REDUCE_TYPINGS, MAX_TYPING_CHARS } from "./reduce.js";
 
 // Modern revisions: version, client info and capabilities travel in every request's _meta.
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -492,6 +493,7 @@ const OUTPUT_SCHEMAS = {
   check_typing: TYPING_OUT, donor_compat: COMPAT_OUT, validate_gl_string: GL_OUT, crosscheck_results: CROSSCHECK_OUT, beta_signup: BETA_OUT,
   research_access: RESEARCH_OUT, about: ABOUT_OUT, pgx_lookup: PGX_SCREEN_OUT, pgx_pair: PGX_PAIR_OUT,
   translate_names: { type: "object" }, release_diff: { type: "object" }, allele_history: { type: "object" },
+  reduce_typing: { type: "object" },
 };
 
 // Every typing input is the same shape and carries the same rule about what may
@@ -779,6 +781,28 @@ function toolDefs() {
       },
     },
     {
+      name: "reduce_typing",
+      description:
+        "Reduce an HLA typing to a level of resolution, the way py-ard does: G or P group, lg or lgx (two fields, " +
+        "named after the lowest allele in the group), W (the full WHO name), exon, U2 (unambiguous two fields) or S " +
+        "(serology). Takes one allele, XX code, serological name (A2, DR4) or a whole GL String; '/' '+' '~' '^' '|' " +
+        "are kept in their places. Leave out `level` to get every level at once. Built from the release's own G and " +
+        "P group files and DNA-to-serology tables. Old-style, Cw and HLA- prefixed names are accepted and flagged; " +
+        "a name the release does not know comes back in `unresolved` with result null. MAC codes are not expanded. " +
+        "Allele strings only, no patient identifiers.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          typing: { type: "string", maxLength: MAX_TYPING_CHARS,
+            description: "One name or GL String, like \"A*02:01:01:01+A*24:02:01:01\". Send this or `typings`." },
+          typings: { type: "array", minItems: 1, maxItems: MAX_REDUCE_TYPINGS, items: { type: "string", maxLength: MAX_TYPING_CHARS },
+            description: "Several typings, each reduced on its own." },
+          level: { type: "string", enum: [...REDUCE_LEVELS], description: "The level to reduce to; omit for every level." },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
       name: "beta_signup",
       description:
         "Put a user on the beta notification list: one email when anything about early " +
@@ -989,6 +1013,13 @@ async function callTool(name, args, eng, manifest, beta) {
         : await hist.history(args.name, args.as_of);
       return r.ok ? okResult(r.body, r.units) : errResult(r.detail);
     }
+    case "reduce_typing": {
+      const red = beta && typeof beta.reducer === "function" ? beta.reducer() : null;
+      if (!red) return errResult("reduction tables are not available on this deployment");
+      const tier = (beta.who && beta.who.tier) || "free";
+      const r = await doReduce(red, manifest, args, { cap: (TIER_LIMITS[tier] || TIER_LIMITS.free).typings });
+      return r.ok ? okResult(r.body, r.units) : errResult(r.detail);
+    }
     case "pgx_lookup":
     case "pgx_pair": {
       const table = beta && typeof beta.pgx === "function" ? await beta.pgx() : null;
@@ -1046,13 +1077,14 @@ function jsonResponse(obj, status = 200) {
 // failure instead of "retry after midnight, or upgrade". The machine-readable
 // signal is on the response headers instead: x-hla-verify-daily-remaining: 0
 // and Retry-After. REST keeps its 429.
-export async function handleMcp(request, engine, who, manifest, onCall = () => {}, env = null, spend = null, pgx = null, history = null) {
+export async function handleMcp(request, engine, who, manifest, onCall = () => {}, env = null, spend = null, pgx = null, history = null, reducer = null) {
   // `pgx` is index.js's loader for the vendored pharmacogenomics table (pgx.js);
   // omitted (standalone, tests without a bundle), pgx_lookup and pgx_pair report
   // the table as unavailable and every other tool behaves identically.
   // `history` is index.js's loader for the release history (history.js); omitted, the
-  // three history tools report it as unavailable.
-  const beta = { env, country: request.headers.get("cf-ipcountry"), ip: request.headers.get("cf-connecting-ip"), pgx, history, who };
+  // three history tools report it as unavailable. `reducer` is index.js's loader for the
+  // reduction tables (reduce.js); omitted, reduce_typing reports them as unavailable.
+  const beta = { env, country: request.headers.get("cf-ipcountry"), ip: request.headers.get("cf-connecting-ip"), pgx, history, who, reducer };
   let raw;
   try {
     raw = await request.text();

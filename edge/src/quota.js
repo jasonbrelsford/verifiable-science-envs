@@ -48,7 +48,7 @@ const SWEEP_AFTER_MS = 36 * 3600 * 1000;
 // /v1/pgx/table is open data and not billable; the two pgx lookups are billed
 // exactly like /v1/normalize and /v1/match (one call each, same daily quota).
 const BILLABLE_PATHS = new Set(["/v1/verify", "/v1/normalize", "/v1/match", "/v1/typing/check", "/v1/compat", "/v1/glstring",
-  "/v1/crosscheck", "/v1/pgx/screen", "/v1/pgx/pair", "/v1/translate", "/v1/releases/diff"]);
+  "/v1/crosscheck", "/v1/pgx/screen", "/v1/pgx/pair", "/v1/translate", "/v1/releases/diff", "/v1/reduce"]);
 export function isBillablePath(path) {
   return BILLABLE_PATHS.has(path) || path.startsWith("/v1/allele/");
 }
@@ -60,7 +60,7 @@ export function isBillablePath(path) {
 // tool at all.
 export const BILLABLE_TOOLS = new Set(["verify_text", "normalize_allele", "allele_info", "match_score",
   "check_typing", "donor_compat", "validate_gl_string", "crosscheck_results", "pgx_lookup", "pgx_pair",
-  "translate_names", "release_diff", "allele_history"]);
+  "translate_names", "release_diff", "allele_history", "reduce_typing"]);
 
 // ------------------------------------------------------------- the UTC day
 // Day boundary is UTC midnight, everywhere, for every tier: the quota key is

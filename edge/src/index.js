@@ -25,6 +25,7 @@ import { DailyQuota, spendQuota, quotaHeaders, quotaDetail, retryAfterSeconds, i
 import { handleUsageRequest, handleAdminUsageRequest } from "./usage.js";
 import { createPgx, doPgxTable, doPgxScreen, doPgxPair } from "./pgx.js";
 import { createHistory } from "./history.js";
+import { createReducer, doReduce } from "./reduce.js";
 
 let STARTED = 0; // Workers freeze the clock at module load; start it on the first request
 const PRICING_NOTE = "see https://api.hlaverify.com/pricing";
@@ -56,6 +57,23 @@ function getPgx(env) {
     });
   }
   return pgx.get(env);
+}
+
+// ARD reduction (reduce.js), from the rows edge_export.export_reduce writes to
+// public/reduce/; read only by /v1/reduce and the reduce_typing MCP tool.
+let reducer = null;
+function getReducer(env) {
+  if (!reducer) {
+    reducer = createReducer({
+      engine: getEngine(env),
+      loci: manifest.loci,
+      load: async (path) => {
+        const r = await env.ASSETS.fetch(`https://assets.local/${path}`);
+        return r.ok ? r.json() : null;
+      },
+    });
+  }
+  return reducer;
 }
 
 // IPD-IMGT/HLA release history (history.js), loaded lazily per isolate from the files
@@ -212,7 +230,7 @@ async function readJson(req, extra = {}) {
 // never a path parameter, query string or body, so no allele name or text is recorded.
 // Heavy routes get a looser budget than a single lookup.
 export const SLOW_BUDGET_MS = { default: 1000, "/v1/normalize": 3000, "/v1/releases/diff": 3000,
-  "/v1/translate": 3000, "/v1/verify": 3000, "/v1/glstring": 3000, "/v1/crosscheck": 3000, "/v1/pgx/screen": 3000, "/v1/pgx/pair": 3000 };
+  "/v1/translate": 3000, "/v1/verify": 3000, "/v1/glstring": 3000, "/v1/crosscheck": 3000, "/v1/reduce": 3000, "/v1/pgx/screen": 3000, "/v1/pgx/pair": 3000 };
 export function routeLabel(path) {
   if (path.startsWith("/v1/allele/")) return path.endsWith("/history") ? "/v1/allele/{name}/history" : "/v1/allele/{name}";
   if (path.startsWith("/v1/report/")) return "/v1/report/{id}";
@@ -257,7 +275,7 @@ async function handle(req, env, ctx) {
 
     // Never serve the precomputed tables directly: the API is the product; the
     // reference data are CC-BY-ND and not redistributed in bulk.
-    if (path.startsWith("/data/") || path === "/manifest.json" || path === "/pgx.json") return err(404, "Not Found");
+    if (path.startsWith("/data/") || path.startsWith("/reduce/") || path === "/manifest.json" || path === "/pgx.json") return err(404, "Not Found");
 
     // exported_at is the build marker: the tables are regenerated on every deploy,
     // so their export time identifies the deployment serving the request — that is
@@ -332,7 +350,7 @@ async function handle(req, env, ctx) {
       };
       const resp = await handleMcp(req, eng, who, manifest,
         (tool, status, units, unmet) => meter(env, ctx, who, `mcp:${tool}`, status, units, Date.now() - t0, unmet), env, spend,
-        () => getPgx(env), () => getHistory(env));
+        () => getPgx(env), () => getHistory(env), () => getReducer(env));
       const body = await resp.text();
       return new Response(body || null, {
         status: resp.status,
@@ -506,6 +524,20 @@ async function handle(req, env, ctx) {
         const [body, e] = await readJson(req, hdrs); if (e) return e;
         return finish("compat", await doCompat(eng, manifest, body.recipient, body.donor),
           { recipient: body.recipient, donor: body.donor });
+      }
+      // ARD reduction (reduce.js): one typing or a list, at one level or every level.
+      // A lookup per name like /v1/normalize, billed one call per request.
+      if (path === "/v1/reduce") {
+        let body;
+        if (req.method === "GET") {
+          const p = url.searchParams;
+          if (!p.get("typing")) return err(422, "GET /v1/reduce?typing=A*01:01:01:01&level=G (or POST {\"typing\": \"...\", \"level\": \"G\"})", hdrs);
+          body = { typing: p.get("typing"), level: p.get("level") };
+        } else if (req.method === "POST") {
+          const [b, e] = await readJson(req, hdrs); if (e) return e;
+          body = b;
+        } else return err(405, "POST {\"typing\": \"A*02:01+A*24:02\", \"level\": \"G\"} or GET /v1/reduce?typing=...&level=...", hdrs);
+        return answer("reduce", await doReduce(getReducer(env), manifest, body, { cap: q ? q.maxTypings : undefined }));
       }
       if (path === "/v1/glstring") {
         if (req.method !== "POST") return err(405, "POST {\"gl\": \"...\"}", hdrs);
