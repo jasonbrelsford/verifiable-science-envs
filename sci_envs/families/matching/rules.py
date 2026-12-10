@@ -16,6 +16,8 @@ R1. Names are normalized with the family-A normalizer first: deleted names are
     compares by the 2-field name it is written under and its antigen is taken
     from its members; XX is the first-field prefix (resolution_insufficient at
     allele level); an NMDP MAC code (A*02:AB) is not expanded and is unresolvable.
+    A formatting variant that resolves once cleaned (a*02:01, A*02 :01, A0201) is read as
+    the cleaned name and raises `format_variant` (normalize.resolve_lenient).
 R2. Allele-level match at a locus = equality of those 2-field names, counted
     per chromosome: matched = size of the multiset intersection of the two
     pairs; bidirectional mismatches at the locus = 2 - matched.
@@ -60,7 +62,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from sci_envs.reference.imgt import ImgtReference, split_allele
-from sci_envs.families.nomenclature.normalize import normalize, resolve_name, _members
+from sci_envs.families.nomenclature.normalize import normalize_lenient, resolve_lenient, _members
 
 FRAMEWORKS: dict[str, list[tuple[str, str]]] = {
     "6/6": [("A", "antigen"), ("B", "antigen"), ("DRB1", "allele")],
@@ -90,7 +92,7 @@ def two_field(ref: ImgtReference, reported: str) -> Optional[str]:
     which includes a first-field-only typing (A*02, A*02:XX): it names a family, not a
     2-field allele, so it cannot be compared at allele level (R6). A one-field name that is
     itself an assigned allele (MICA*008) stays comparable."""
-    n = normalize(ref, reported)
+    n = normalize_lenient(ref, reported)
     if n["allele_2field"] == "UNRESOLVABLE":
         return None
     two = n["allele_2field"]
@@ -101,7 +103,7 @@ def two_field(ref: ImgtReference, reported: str) -> Optional[str]:
 
 def antigen_of(ref: ImgtReference, reported: str) -> str:
     """WMDA antigen for one reported typing (R3). NULL / UNCERTAIN sentinels."""
-    name, _ = resolve_name(ref, reported)
+    name, _ = resolve_lenient(ref, reported)
     if name is None:
         return UNCERTAIN
     if ref.is_group_name(name):           # G/P group typing: its members speak for it
@@ -160,9 +162,11 @@ def locus_verdict(ref: ImgtReference, locus: str, level: str,
                   recipient: list[str], donor: list[str]) -> LocusVerdict:
     flags = []
     for reported in recipient + donor:
-        name, fl = resolve_name(ref, reported)
+        name, fl = resolve_lenient(ref, reported)
         if name and not ref.is_group_name(name) and split_allele(name)[2] == "N":
             flags.append("null_allele")
+        if "format_variant" in fl:
+            flags.append("format_variant")
     r = _pair_tokens(ref, recipient, level)
     d = _pair_tokens(ref, donor, level)
     if r is None or d is None:

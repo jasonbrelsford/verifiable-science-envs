@@ -26,8 +26,18 @@ Reported-typing shorthands accepted as input (each leaves a flag so nothing is c
   caller can tell "we could not check this" from "this name does not exist".
 - The legacy ``Cw`` locus label on a colon-style name (``Cw*07:02``, ``Cw*07:XX``) resolves as
   the ``C`` name with ``deprecated_name``, like the colon-less ``Cw*0702`` always has.
+
+Formatting variants (``resolve_lenient`` / ``normalize_lenient``, used for typing inputs: the
+normalize batch, typing check, compat and match). Only when a name does not resolve as written,
+each candidate from :func:`format_candidates` is tried in order and the first that resolves is
+used, with ``format_variant`` added to its flags: a lower-case name (``a*02:01``, ``cw*07:02``),
+an internal space (``A*02 :01``), a space for the ``*`` (``DRB1 04:01``), the ``*`` dropped
+(``A0201``), a lower-case ``hla-`` prefix. A name that resolves as written never changes. GL
+strings, ``/v1/verify``, ``/v1/crosscheck`` and ``/v1/reduce`` stay strict.
 """
 from __future__ import annotations
+
+import re
 
 from sci_envs.reference.imgt import (ImgtReference, ImgtError, split_allele, is_legacy_name, legacy_to_colon,
                                      cw_to_c, MAC_RE, XX_RE, LG_RE, group_parts, strip_prefix)
@@ -103,6 +113,65 @@ def resolve_name(ref: ImgtReference, reported: str):
     if _ok(ref, s):
         return s, flags
     return None, flags | {"nonexistent_allele"}
+
+
+FORMAT_FLAG = "format_variant"
+_STAR_DROPPED = re.compile(r"^([A-Za-z]+[0-9]?)(\d{4,})([NLSCAQnlscaq]?)$")
+
+
+def format_candidates(reported: str) -> list[str]:
+    """The cleaned spellings to try for a name that did not resolve as written, most
+    conservative first (edge/src/engine.js formatCandidates is the same function). A
+    trailing lower-case ``g`` is kept first (the lg notation) and upper-cased second (an
+    all-lower-case G group name). Empty when cleaning changes nothing."""
+    t = reported.strip()
+    if t.startswith("HLA-"):
+        t = t[4:]
+    plain = t
+    if t[:4].lower() == "hla-":
+        t = t[4:]
+    if re.search(r"\s", t):
+        if "*" not in t and re.match(r"^[A-Za-z]+[0-9]*\s+\d", t):
+            t = re.sub(r"^([A-Za-z]+[0-9]*)\s+", r"\1*", t, count=1)
+        t = re.sub(r"\s+", "", t)
+    if "*" not in t:
+        m = _STAR_DROPPED.match(t)
+        if m:
+            t = f"{m.group(1)}*{m.group(2)}{m.group(3)}"
+    lg = t.endswith("g")
+    upper = (t[:-1] if lg else t).upper()
+    if upper.startswith("CW*"):
+        upper = "Cw" + upper[2:]
+    out = []
+    for c in ([upper + "g", upper + "G"] if lg else [upper]):
+        if c != plain and c not in out:
+            out.append(c)
+    return out
+
+
+def lenient_form(ref: ImgtReference, reported: str) -> tuple[str, bool]:
+    """(the spelling to resolve, whether it is a formatting variant of ``reported``)."""
+    name, flags = resolve_name(ref, reported)
+    if name is not None or "mac_code" in flags:
+        return reported, False
+    for cand in format_candidates(reported):
+        if resolve_name(ref, cand)[0] is not None:
+            return cand, True
+    return reported, False
+
+
+def resolve_lenient(ref: ImgtReference, reported: str):
+    form, fv = lenient_form(ref, reported)
+    name, flags = resolve_name(ref, form)
+    return (name, flags | {FORMAT_FLAG}) if fv else (name, flags)
+
+
+def normalize_lenient(ref: ImgtReference, reported: str) -> dict:
+    form, fv = lenient_form(ref, reported)
+    n = normalize(ref, form)
+    if fv:
+        n["flags"] = ";".join(sorted(set(filter(None, n["flags"].split(";"))) | {FORMAT_FLAG}))
+    return n
 
 
 def normalize(ref: ImgtReference, reported: str) -> dict:

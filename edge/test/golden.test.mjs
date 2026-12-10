@@ -168,7 +168,8 @@ test("normalize and allele read Cw*07:02 as a deprecated spelling of C*07:02 (#8
   assert.deepEqual(n.rows[1].flags, ["deprecated_name"]);
   assert.equal(n.rows[2].current_name, "UNRESOLVABLE");
   assert.deepEqual(n.rows[2].flags, ["deprecated_name", "mac_code"]);
-  assert.equal(n.rows[3].current_name, "UNRESOLVABLE", "lower-case is still a formatting variant, not a name");
+  assert.equal(n.rows[3].current_name, "C*07:02", "a lower-case Cw name is read as written in standard form");
+  assert.deepEqual(n.rows[3].flags, ["deprecated_name", "format_variant"]);
   const a = await engine.allele("Cw*07:02");
   assert.equal(a.status, 200);
   assert.equal(a.body.status, "valid_prefix");

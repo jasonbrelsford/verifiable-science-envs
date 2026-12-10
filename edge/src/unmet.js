@@ -62,8 +62,8 @@ export const UNMET_CLASSES = [
     would_take: "loading the NMDP MAC table (a licensing and dependency decision)" },
   { id: "format_variant", kind: "feature", feasibility: 1.0,
     title: "Formatting variants that would resolve after cleanup",
-    seen: "lower-case names (cw*07:01), internal spaces, a space instead of *",
-    would_take: "lenient parsing with a flag, same as the HLA- prefix today" },
+    seen: "fields-only names under a locus key (02:01 under A), or lower-case and spaced names sent to /v1/allele or in a GL string, which stay strict",
+    would_take: "reading the locus from the typing key; typing inputs already accept formatting variants with a format_variant flag" },
   { id: "allele_list", kind: "feature", feasibility: 1.0,
     title: "Ambiguity strings in a typing slot",
     seen: "A*02:01/A*02:05 or A*02:01/05 sent as one allele",
@@ -288,7 +288,7 @@ async function fromTyping(eng, manifest, acc, typing) {
   for (const key of Object.keys(typing)) {
     if (classifyLocusKey(manifest, acc, key)) continue;
     for (const s of typing[key]) {
-      const n = await eng.normalizeOne(s);
+      const n = await eng.normalizeLenient(s);
       if (n.flags.includes("mac_code")) acc.add("mac_code");
       else if (n.allele_2field === "UNRESOLVABLE") await classifyUnresolved(eng, manifest, acc, s, { locusKey: key, flags: n.flags });
     }
@@ -306,7 +306,7 @@ async function fromMatch(eng, manifest, acc, input) {
       const level = scored.get(canon);
       if (!level) continue;                                // not scored: counted above, nothing to resolve
       for (const s of side[key]) {
-        const n = await eng.normalizeOne(s);
+        const n = await eng.normalizeLenient(s);
         if (n.flags.includes("mac_code")) { acc.add("mac_code"); continue; }
         if (n.allele_2field === "UNRESOLVABLE") { await classifyUnresolved(eng, manifest, acc, s, { locusKey: key, flags: n.flags }); continue; }
         if (level === "allele" && !n.allele_2field.split("*", 2)[1].includes(":")) {

@@ -120,14 +120,9 @@ async function classifyNormalize(s) {
 test("normalize: each unmet shape lands in its class; served names contribute nothing", async () => {
   const expect = {
     "A*02:AB": { mac_code: 1 },
-    "a*02:01": { format_variant: 1 },
-    "A*02 :01": { format_variant: 1 },
-    "cw*07:01": { format_variant: 1 },
     "Cw*07:01": {},                       // the Cw locus label now resolves with deprecated_name (#89)
-    "DRB1 04:01": { format_variant: 1 },
-    "A0201": { format_variant: 1 },
-    "DRB10401": { format_variant: 1 },
-    "a*02:01:01g": { format_variant: 1 },
+    // formatting variants are now read in standard form, flagged format_variant
+    "a*02:01": {}, "A*02 :01": {}, "cw*07:01": {}, "DRB1 04:01": {}, "A0201": {}, "DRB10401": {}, "a*02:01:01g": {},
     "A2": { serology: 1 },
     "DR4": { serology: 1 },
     "Bw4": { serology: 1 },
@@ -149,9 +144,12 @@ test("normalize: each unmet shape lands in its class; served names contribute no
   }
 });
 
+const classifyAllele = async (name) => summarizeUnmet(eng, manifest, "allele", { name }, (await eng.allele(name)).body);
+
 test("normalize: blob8 value names the fix, the locus, never the string", async () => {
-  assert.equal((await classifyNormalize("a*02 :01")).value, "format_variant=case+space");
-  assert.equal((await classifyNormalize("cw*07:01")).value, "format_variant=cw");
+  // /v1/allele stays strict, so a formatting variant is still a gap there
+  assert.equal((await classifyAllele("a*02 :01")).value, "format_variant=case+space");
+  assert.equal((await classifyAllele("cw*07:01")).value, "format_variant=cw");
   assert.equal((await classifyNormalize("KIR2DL1*001")).value, "unknown_locus=KIR");
   assert.equal((await classifyNormalize("ABO*A1")).value, "unknown_locus=ABO");
   assert.equal((await classifyNormalize("A*99:99")).value, "", "unknown_allele carries no value: the name is content");
@@ -164,7 +162,7 @@ test("typing/check: bare antigen numbers and fields-only names read against thei
     KIR2DL1: ["KIR2DL1*001", "KIR2DL1*002"], DQA1: ["DQA1*01:01", "DQA1*05:01"] };
   const body = await eng.checkTyping(typing);
   const u = await summarizeUnmet(eng, manifest, "typing/check", { typing }, body);
-  assert.deepEqual(hits(u), { format_variant: 3, serology: 3, unknown_locus: 1 });
+  assert.deepEqual(hits(u), { format_variant: 2, serology: 3, unknown_locus: 1 });   // cw*07:01 is now read as C*07:01
   assert.equal(u.value, "unknown_locus=KIR");
 });
 
@@ -219,14 +217,14 @@ test("glstring, allele and compat classify their unresolvable tokens the same wa
   const rec = { A: ["A*02:01", "a*24:02"], B: ["B*07:02", "B*08:01"], C: ["C*07:01", "C*07:02"] };
   const don = { A: ["A*02:01", "A*24:02"], B: ["B*07:02", "B*08:01"], C: ["C*07:01", "cw*07:02"] };
   const c = await summarizeUnmet(eng, manifest, "compat", { recipient: rec, donor: don }, await eng.compat(rec, don));
-  assert.deepEqual(hits(c), { format_variant: 2 });
+  assert.deepEqual(hits(c), {}, "compat reads formatting variants in standard form");
 });
 
 test("summarizeUnmet never throws on garbage and bounds its re-work", async () => {
   assert.deepEqual(await summarizeUnmet(eng, manifest, "match", null, null), { counts: emptyCounts(), value: "" });
   assert.deepEqual(await summarizeUnmet(eng, manifest, "nope", {}, {}), { counts: emptyCounts(), value: "" });
   assert.deepEqual(await summarizeUnmet(eng, manifest, "typing/check", { typing: 5 }, { loci: 5 }), { counts: emptyCounts(), value: "" });
-  const many = Array.from({ length: 1000 }, (_, i) => `a*02:0${i % 9 + 1}`);
+  const many = Array.from({ length: 1000 }, (_, i) => `A*99:0${i % 9 + 1}`);
   const u = await summarizeUnmet(eng, manifest, "normalize", { typings: many }, await eng.normalizeBatch(many));
   const total = u.counts.reduce((a, b) => a + b, 0);
   assert.ok(total <= 200 && total > 0, `re-work is capped (${total})`);
@@ -277,18 +275,18 @@ const classesOf = (point) => Object.fromEntries(point.doubles.slice(DOUBLE_OFFSE
 
 test("REST: the data point carries the bucket, the value and one double per class; a served request is all zeros", async () => {
   const { points, env } = captureEnv();
-  let resp = await worker.fetch(post("/v1/normalize", { typings: ["A*02:01", "a*24:02", "A*02:AB"] }), env, {});
+  let resp = await worker.fetch(post("/v1/normalize", { typings: ["A*02:01", "KIR2DL1*001", "A*02:AB"] }), env, {});
   assert.equal(resp.status, 200);
   assert.equal(points.length, 1);
   const p = points[0];
   assert.equal(p.blobs.length, 8);
   assert.equal(p.blobs[1], "normalize");
   assert.match(p.blobs[BUCKET_BLOB - 1], /^a:[0-9a-f]{16}$/);
-  assert.equal(p.blobs[VALUE_BLOB - 1], "format_variant=case");
+  assert.equal(p.blobs[VALUE_BLOB - 1], "unknown_locus=KIR");
   assert.equal(p.doubles.length, 2 + UNMET_CLASSES.length);
   assert.equal(p.doubles[0], 3, "units unchanged");
-  assert.deepEqual(classesOf(p), { mac_code: 1, format_variant: 1 });
-  for (const b of p.blobs) assert.ok(!b.includes("a*24:02") && !b.includes("A*02:AB"), "no content in blobs");
+  assert.deepEqual(classesOf(p), { mac_code: 1, unknown_locus: 1 });
+  for (const b of p.blobs) assert.ok(!b.includes("KIR2DL1*001") && !b.includes("A*02:AB"), "no content in blobs");
 
   resp = await worker.fetch(post("/v1/normalize", { typings: ["A*02:01", "B*44:02"] }), env, {});
   assert.equal(resp.status, 200);
@@ -344,11 +342,11 @@ test("REST: classification runs after the response when the runtime offers waitU
   const { points, env } = captureEnv();
   const pending = [];
   const ctx = { waitUntil: (p) => pending.push(p) };
-  const resp = await worker.fetch(post("/v1/normalize", { typings: ["a*02:01"] }), env, ctx);
+  const resp = await worker.fetch(post("/v1/normalize", { typings: ["A2"] }), env, ctx);
   assert.equal(resp.status, 200);
   assert.equal(pending.length, 1);
   await Promise.all(pending);
-  assert.deepEqual(classesOf(points[0]), { format_variant: 1 });
+  assert.deepEqual(classesOf(points[0]), { serology: 1 });
 });
 
 // ------------------------------------------------------------- wiring: MCP
@@ -361,7 +359,7 @@ test("MCP: the same input classifies the same as its /v1 route, through the onCa
   const calls = [];
   const who = { label: "anonymous", tier: "free", keyed: false };
   const hook = (tool, status, units, unmet) => calls.push({ tool, status, units, unmet });
-  await handleMcp(rpc("normalize_allele", { name: "cw*07:01" }), eng, who, manifest, hook);
+  await handleMcp(rpc("allele_info", { name: "cw*07:01" }), eng, who, manifest, hook);
   await handleMcp(rpc("check_typing", { typing: { A: ["2", "A*24:02"], KIR2DL1: ["KIR2DL1*001"] } }), eng, who, manifest, hook);
   await handleMcp(rpc("match_score", { framework: "9/10", recipient: { A: ["A*02:01"] }, donor: { A: ["A*02:01"] } }), eng, who, manifest, hook);
   await handleMcp(rpc("about", {}), eng, who, manifest, hook);

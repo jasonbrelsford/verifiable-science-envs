@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field
 
 from sci_envs.reference.imgt import (ImgtReference, ImgtError, split_allele, strip_prefix, is_legacy_name,
                                      cw_to_c, MAC_RE, XX_RE, LG_RE)
-from sci_envs.families.nomenclature.normalize import normalize, resolve_name, legacy_to_colon
+from sci_envs.families.nomenclature.normalize import (normalize, resolve_name, legacy_to_colon,
+                                                     normalize_lenient, resolve_lenient)
 from sci_envs.families.matching.rules import FRAMEWORKS, score
 from sci_envs.service import lab
 from sci_envs.service import crosscheck
@@ -172,8 +173,8 @@ def normalize_batch(body: NormalizeIn, _: None = Depends(_auth)):
     _stats["requests"] += 1
     rows = []
     for s in body.typings:
-        name, flags = resolve_name(r, s)
-        n = normalize(r, s)
+        name, flags = resolve_lenient(r, s)
+        n = normalize_lenient(r, s)
         rows.append({"reported": s, "current_name": name or "UNRESOLVABLE",
                      "allele_2field": n["allele_2field"], "g_group": n["g_group"],
                      "flags": n["flags"].split(";") if n["flags"] else []})
